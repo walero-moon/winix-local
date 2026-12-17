@@ -6,9 +6,18 @@
 Control your Winix air purifier (and maybe other devices) locally through Home Assistant, using its
 stock firmware.
 
-**Status: experimental 0.1.6.** Verified on a stock 5510_US on 2026-11-13
-(it's the only hardware I have). The 59-model catalog is just metadata, not a
-list of supported devices. Feel free to try it out though.
+> [!WARNING]
+> **Hold off on new pairings.** Several of us with a 5510 or 5520 on Wi-Fi
+> firmware 7596 can no longer pair with the official app after local setup.
+> A Wi-Fi reset can leave the original CA in place. We haven't found a reliable
+> way to clear it. [Details in issue #2](https://github.com/walero-moon/winix-local/issues/2).
+>
+> **Already working?** Leave it alone. Back up the entire
+> `/config/winix_local/<MAC>/` folder privately. Don't generate another CA
+> or use **Replace an existing installation** on an older release.
+
+**Experimental.** I've tested local control on a stock 5510_US. The 59-model
+catalog is just metadata. Updating to v0.1.10 doesn't require pairing again.
 
 ## Setup
 
@@ -134,9 +143,9 @@ manage your own CA or certificates:
 - **Import already-issued certificates** uses certificate/key pairs you've
   prepared yourself. See [certificate imports](#certificate-imports) below.
 
-**Retain the CA signing key on HA** is off by default. HA uses the key to create
-the certificates and only saves it if you enable this option. You can use a saved
-key to issue certificates later. This version doesn't renew them automatically.
+Starting with v0.1.10, HA saves the signing key whenever it generates a new
+CA. If you import your own key, **Retain the CA signing key on HA** is optional
+and off by default. Keep your original backup.
 
 > [!WARNING]
 > A retained key lives in HA's configuration folder and may be included in backups.
@@ -144,9 +153,7 @@ key to issue certificates later. This version doesn't renew them automatically.
 
 Review the settings and submit. If you already have saved files in
 `/config/winix_local/<MAC>/`, choose **Use an existing installation bundle** to
-keep them. **Replace an existing installation** creates a private backup first
-and asks you to confirm that you'll update the broker and set up the purifier
-again. See [replacing an installation](#replacing-an-installation).
+keep them. See [backing up an installation](#backing-up-an-installation).
 
 ### 4. Configure your MQTT broker
 
@@ -230,8 +237,8 @@ run the setup once with a Wi-Fi capable computer:
 
 1. Your computer connects to the purifier's setup hotspot and sends your Wi-Fi
    credentials, local server addresses, and CA download URLs.
-2. The purifier joins your Wi-Fi and downloads the CA certificate. This lets it
-   trust certificates issued for your local services.
+2. The purifier joins your Wi-Fi. It may skip the CA download if it already
+   has a saved certificate, even if the address has changed.
 3. It contacts the registration service provided by the HA integration, which
    supplies its MQTT credentials and client certificate.
 4. The purifier connects to your MQTT broker. The HA integration receives readings
@@ -255,34 +262,19 @@ If the entry is retrying, you can still open Configure to download its files.
 Fix the broker connection or registration listener, then reload the entry before
 running the setup tool.
 
-### Replacing an installation
+### Backing up an installation
 
-If you only removed the HA entry or setup stopped partway through, choose
-**Use an existing installation bundle** to keep the saved credentials.
+Keep a secure copy of the entire `/config/winix_local/<MAC>/` folder. Neither
+`provision.json` nor the broker ZIP contains the signing key.
 
-To create a replacement:
+Removing an HA entry leaves the files in place. Add Winix Local again and
+choose **Use an existing installation bundle**. If you're moving to a new HA
+server, restore the folder to the same path first. Keep any backups from older
+versions under `/config/winix_local/backups/` private too.
 
-1. Remove the purifier's existing Winix Local entry from HA, if present. Its saved
-   files stay on disk.
-2. Add Winix Local and choose **Replace an existing installation**. Enter the
-   connection settings, choose certificates, and tick the confirmation box.
-3. Open **Configure** to download the new broker package and `provision.json`.
-   Apply the new certificates, trusted CA and topic permissions to the broker.
-4. Run the setup tool again with the new `provision.json` to reconfigure the
-   purifier. Update HA's MQTT connection if its broker address or trust changed.
-
-HA prepares the replacement before moving the old directory into
-`/config/winix_local/backups/<MAC>-<timestamp>-<unique ID>/installation/`.
-**Configure** shows the backup path. Backups aren't deleted automatically and
-contain private keys and credentials. Keep them private, including in HA backups.
-If other devices share the broker's TLS listener, changing its CA may require
-updating their trust too. Reuse your CA or use a separate listener when needed.
-
-If writing the replacement fails, HA attempts to restore the original directory.
-For a manual rollback, remove the HA entry first, then restore the complete old
-bundle to `/config/winix_local/<MAC>/` and use the existing-bundle option. If you
-already changed the broker or purifier, restore their matching settings too.
-Restoring the HA files alone doesn't undo those changes.
+If you see `unknown_ca` after changing certificates, stop and look for the
+original bundle. A new CA with the same name won't help. This update can't
+recover a discarded signing key or change which CA a purifier trusts.
 
 ### Setup tool compatibility
 
@@ -356,9 +348,7 @@ separate CAs for registration and MQTT aren't supported by this form yet. Use HT
 when pasting private keys into HA. Prefer a dedicated Winix CA over importing a
 CA key used throughout your home. The broker never needs the CA signing key.
 
-If you discard a generated CA key, you can't recover it to sign new certificates.
-Keep your original backup when importing your own key. Neither option currently
-enables automatic renewal.
+Renewal is manual. Keep the original CA and signing key together in a secure backup.
 
 ## Development
 

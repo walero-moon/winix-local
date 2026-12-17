@@ -117,7 +117,7 @@ def _reuse_existing(root: Path, settings: Mapping[str, object]) -> PreparedSetup
     state_path = root / STATE_FILENAME
     if state_path.is_symlink() or not state_path.is_file():
         raise SetupFilesError(
-            "Setup directory is not a completed guided setup; choose an empty directory"
+            "Setup directory is not a completed guided setup; restore its original files"
         )
 
     try:
@@ -129,8 +129,7 @@ def _reuse_existing(root: Path, settings: Mapping[str, object]) -> PreparedSetup
         raise SetupFilesError("Unsupported saved setup state")
     if state.get("settings") != settings:
         raise SetupFilesError(
-            "Setup settings differ from this directory; reuse its original settings "
-            "or choose a new directory"
+            "Setup settings differ from this directory; restore the original settings and CA"
         )
 
     checksums = state.get("checksums")

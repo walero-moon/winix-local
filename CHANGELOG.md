@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.1.10] - 2026-12-16
+
+> [!WARNING]
+> Hold off on new pairings. On firmware 7596, a Wi-Fi reset may leave a
+> previously installed CA in place and official pairing may fail.
+> See [issue #2](https://github.com/walero-moon/winix-local/issues/2).
+
+- Removed **Replace an existing installation** from Home Assistant. Removing
+  the HA entry leaves the saved files in place for reuse.
+- HA keeps the signing key for newly generated CAs. Imported keys remain
+  opt-in. Protect your backups, as keys are stored unencrypted.
+- Added warnings in HA and the setup tool.
+
+Existing users can update without pairing again. Back up the entire
+`/config/winix_local/<MAC>/` folder privately. This release cannot recover a
+lost signing key or reset a purifier's trust store.
+
 ## [0.1.9] - 2026-11-16
 
 - Fix registration TLS negotiation with stock Winix firmware on newer Python

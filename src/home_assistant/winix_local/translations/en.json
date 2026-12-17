@@ -6,13 +6,13 @@
         "title": "Set up Winix Local",
         "menu_options": {
           "connection": "Set up certificates and local endpoints",
-          "existing": "Use an existing installation bundle",
-          "replace": "Replace an existing installation"
-        }
+          "existing": "Use an existing installation bundle"
+        },
+        "description": "**Hold off on new pairings.** Official pairing may stop working after local setup, even after a Wi-Fi reset. [See issue #2](https://github.com/walero-moon/winix-local/issues/2).\n\nAlready set up? Use the existing installation bundle."
       },
       "connection": {
         "title": "Local connection settings",
-        "description": "HA suggests an internal address for its local registration service. Check that the purifier can reach it on the HTTP/HTTPS ports below, and change it if needed. With HA Container, publish those ports and use the host machine's reachable LAN address. Configure HA's MQTT integration separately to use the same broker. Find the MAC and exact model with the setup tool's identify command. Only the 5510 has been hardware verified.",
+        "description": "**Firmware 7596 may keep the first CA through Wi-Fi resets.** If you have paired this purifier before, restore its original bundle before continuing.\n\nHA suggests an internal address for its local registration service. Check that the purifier can reach it on the HTTP/HTTPS ports below, and change it if needed. With HA Container, publish those ports and use the host machine's reachable LAN address. Configure HA's MQTT integration separately to use the same broker. Find the MAC and exact model with the setup tool's identify command. Only the 5510 has been hardware verified.",
         "data": {
           "mac": "Purifier MAC address",
           "model": "Exact device model (for example 5520_US)",
@@ -32,11 +32,8 @@
         }
       },
       "generate": {
-        "title": "Generate certificates",
-        "description": "HA will create the certificates for your purifier and local servers.\n\n- **Off (default):** Discard the signing key after setup. Replacing certificates later requires a new CA and setting up the purifier again.\n- **On:** Save the key in HA so you can issue replacements using the same CA. Renewal is still manual.\n\nSaved keys are unencrypted and may be included in HA backups. Keep those backups private.",
-        "data": {
-          "retain_ca_key": "Retain the CA signing key on HA"
-        }
+        "title": "Generate and save certificates",
+        "description": "HA will save the new CA signing key unencrypted in the private installation folder. **Back up the entire folder securely.** Anyone with the key can issue certificates trusted by this purifier.\n\nKeeping this key does not guarantee a return to official pairing."
       },
       "issuer": {
         "title": "Use your CA to issue certificates",
@@ -64,7 +61,7 @@
       },
       "confirm": {
         "title": "Create local installation",
-        "description": "- **Device:** {model} (`{mac}`)\n- **MQTT broker:** `{mqtt_host}:{mqtt_port}`\n- **Save CA signing key:** {retained}\n\nSelect **Submit** to save the installation in HA.\n\n**Next steps**\n\n1. Open **Winix Local \u2192 Configure** and download the two setup files.\n2. Apply the broker certificate package and topic permissions to your MQTT broker.\n3. Follow [Connect the purifier](https://github.com/walero-moon/winix-local#5-connect-the-purifier) on your computer, starting on your usual Wi-Fi."
+        "description": "**Before pairing, back up the installation folder.** Generating a different CA later may prevent the purifier from connecting.\n\n- **Device:** {model} (`{mac}`)\n- **MQTT broker:** `{mqtt_host}:{mqtt_port}`\n- **Save CA signing key:** {retained}\n\nSelect **Submit** to save the installation in HA.\n\n**Next steps**\n\n1. Open **Winix Local \u2192 Configure** and download the two setup files.\n2. Apply the broker certificate package and topic permissions to your MQTT broker.\n3. Follow [Connect the purifier](https://github.com/walero-moon/winix-local#5-connect-the-purifier) on your computer, starting on your usual Wi-Fi."
       },
       "existing": {
         "title": "Use an existing installation",
@@ -75,17 +72,9 @@
       },
       "installation_exists": {
         "title": "An installation already exists",
-        "description": "There are saved certificates and settings for `{mac}`. Keep them, or create a replacement with a backup.",
+        "description": "HA found saved files for {mac}. Reuse them to keep the original certificates and settings. If files are missing, restore your private backup.",
         "menu_options": {
-          "reuse": "Use the saved installation",
-          "replace": "Replace it and keep a backup"
-        }
-      },
-      "replace_confirm": {
-        "title": "Replace this installation?",
-        "description": "**Device:** {model} (`{mac}`)\n\nThe old installation will be backed up under `{backup_root}` before replacement. Control may be interrupted until you finish setup.\n\n**After replacement**\n\n1. Download the new files from **Winix Local \u2192 Configure**.\n2. Update the broker's certificates, trusted CA and topic permissions.\n3. Run setup again with the new `provision.json` to reconfigure the purifier.\n\nKeep the backup private. It contains the old credentials and private keys.",
-        "data": {
-          "confirm_replacement": "I understand that I must update the broker and set up the purifier again"
+          "reuse": "Use the saved installation"
         }
       }
     },
@@ -93,13 +82,10 @@
       "invalid_settings": "Check the exact model, MAC, LAN hosts and distinct registration ports.",
       "invalid_certificates": "Certificates or keys are invalid, expired, mismatched, or incompatible with the required identity, issuer, hostname or purpose. Re-enter the PEM material; private values were not retained in the form.",
       "creation_failed": "Could not create the private installation. Check directory access and certificate material.",
-      "invalid_bundle": "Bundle missing or invalid. Check /config/winix_local/<MAC>/.",
-      "replacement_missing": "No saved installation was found for this MAC. Choose new setup instead.",
-      "replacement_not_confirmed": "Confirm the broker and purifier setup requirements before replacing.",
-      "replacement_failed": "Replacement failed. Check directory permissions and the backup folder before retrying. The original files were restored when possible."
+      "invalid_bundle": "Bundle missing or invalid. Check /config/winix_local/<MAC>/."
     },
     "abort": {
-      "already_configured": "This purifier already has an HA entry. To replace its installation, remove that entry first. Its saved files will remain available for backup and replacement."
+      "already_configured": "This purifier already has an entry. Use Configure on that entry to download its files."
     }
   },
   "options": {

@@ -307,6 +307,17 @@ def main(argv=None) -> None:
     os.umask(0o077)
     args = build_parser().parse_args(argv)
 
+    if args.command in ("setup", "init") or (
+        args.command == "provision" and not args.check_only
+    ):
+        print(
+            "WARNING: Hold off on new pairings. Firmware 7596 may keep the first CA "
+            "after a Wi-Fi reset, preventing official pairing. Back up your original "
+            "installation and do not generate a replacement CA.\n"
+            "https://github.com/walero-moon/winix-local/issues/2",
+            file=sys.stderr,
+        )
+
     if args.command == "identify":
         from .discovery import identify_device
 

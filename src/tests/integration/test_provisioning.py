@@ -180,6 +180,7 @@ class ProvisionTests(unittest.TestCase):
                     )
 
                 self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("issues/2", result.stderr)
                 self.assertIn(model, result.stdout)
                 self.assertNotIn(FIXTURE_PASSWORD, result.stdout + result.stderr)
                 self.assertEqual([command for command, _ in fixture.commands], [2, 4])

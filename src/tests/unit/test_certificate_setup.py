@@ -51,9 +51,11 @@ class CertificateSetupTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.destination = Path(self.temporary.name) / "installation"
 
-    def test_generated_ca_key_is_optional_and_public_export_has_no_secrets(self):
+    def test_generated_key_survives_legacy_opt_out_and_public_export_has_no_secrets(
+        self,
+    ):
         config = create_installation(self.destination, SETTINGS, "generate", {}, False)
-        self.assertFalse((self.destination / "ca.key").exists())
+        self.assertTrue((self.destination / "ca.key").is_file())
         body, content_type, filename = export_artifact(self.destination, "provision")
         self.assertEqual(
             (content_type, filename), ("application/json", "provision.json")

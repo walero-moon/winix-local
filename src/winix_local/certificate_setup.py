@@ -219,7 +219,10 @@ def create_installation(
     settings = validate_settings(settings)
     if mode not in ("generate", "issuer", "certificates"):
         raise ValueError("Unknown certificate mode")
-    if mode != "generate":
+    if mode == "generate":
+        # Discarding the only signing key can strand a paired purifier.
+        retain_ca_key = True
+    else:
         validate_material(settings, material, mode)
     if retain_ca_key and mode == "certificates" and not material.get("ca.key"):
         raise ValueError("There is no signing key to retain")
