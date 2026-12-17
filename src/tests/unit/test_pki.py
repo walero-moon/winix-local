@@ -9,6 +9,7 @@ from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from winix_local.pki import (
+    BOOTSTRAP_NOT_BEFORE,
     CERTIFICATE_NOT_AFTER,
     CERTIFICATE_NOT_BEFORE,
     create_bundle,
@@ -52,7 +53,7 @@ class CertificateTests(unittest.TestCase):
             constraints = ca.extensions.get_extension_for_class(x509.BasicConstraints)
             self.assertTrue(constraints.critical)
             self.assertEqual(
-                constraints.value, x509.BasicConstraints(ca=True, path_length=0)
+                constraints.value, x509.BasicConstraints(ca=True, path_length=None)
             )
             usage = ca.extensions.get_extension_for_class(x509.KeyUsage)
             self.assertTrue(usage.critical)
@@ -95,7 +96,12 @@ class CertificateTests(unittest.TestCase):
                         [expected_usage],
                     )
                     self.assertEqual(
-                        certificate.not_valid_before_utc, CERTIFICATE_NOT_BEFORE
+                        certificate.not_valid_before_utc,
+                        (
+                            BOOTSTRAP_NOT_BEFORE
+                            if name != "broker"
+                            else CERTIFICATE_NOT_BEFORE
+                        ),
                     )
                     self.assertEqual(
                         certificate.not_valid_after_utc, CERTIFICATE_NOT_AFTER
@@ -123,8 +129,12 @@ class CertificateTests(unittest.TestCase):
                 device.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value,
                 "AABBCCDDEEFF",
             )
-            with self.assertRaises(x509.ExtensionNotFound):
-                device.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+            self.assertEqual(
+                device.extensions.get_extension_for_class(
+                    x509.SubjectAlternativeName
+                ).value.get_values_for_type(x509.DNSName),
+                ["AABBCCDDEEFF"],
+            )
 
     def test_creating_a_bundle_again_preserves_existing_keys_and_certificates(self):
         with tempfile.TemporaryDirectory() as temporary:

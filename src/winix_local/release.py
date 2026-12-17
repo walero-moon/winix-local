@@ -36,10 +36,13 @@ def prepare_release(
         raise BuildError("Add release notes for this version to CHANGELOG.md")
 
     output = project_root / "dist"
+    # Wheel and sdist filenames use the normalized Python beta suffix.
+    package_version = re.sub(r"-beta[.](\d+)$", r"b\1", version)
+
     artifacts: tuple[Path, ...] = (
         output / ARCHIVE_NAME,
-        output / f"winix_local-{version}-py3-none-any.whl",
-        output / f"winix_local-{version}.tar.gz",
+        output / f"winix_local-{package_version}-py3-none-any.whl",
+        output / f"winix_local-{package_version}.tar.gz",
     )
     for path in artifacts[1:]:
         if path.is_symlink() or not path.is_file():

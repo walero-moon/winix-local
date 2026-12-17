@@ -11,8 +11,9 @@ import secrets
 import shutil
 
 from .installation import InstallationConfig, load_bundle
+from .pki import certificate_chain
 from .private_storage import restrict_private
-from .wire import device_id, mac_id, topic, validate_model
+from .wire import LEGACY_GROUP, validate_group, device_id, mac_id, topic, validate_model
 
 # Preserve Mosquitto's established $7$ password-file encoding. This is its
 # compatibility parameter, rather than a general-purpose password KDF policy.
@@ -39,13 +40,14 @@ def encode_broker_password(password: str, salt: bytes) -> str:
 def device_acl(config: InstallationConfig) -> str:
     mac = mac_id(config["mac"])
     identity = device_id(mac, config["token"])
+    group = validate_group(config.get("product_group", LEGACY_GROUP))
     model = validate_model(config["model"])
 
     return (
         f"user {mac}\n"
-        f"topic read {topic('Control', identity, model)}\n"
-        f"topic write {topic('Conn', identity, model)}\n"
-        f"topic write {topic('Event', identity, model)}\n"
+        f"topic read {topic('Control', identity, model, group)}\n"
+        f"topic write {topic('Conn', identity, model, group)}\n"
+        f"topic write {topic('Event', identity, model, group)}\n"
     )
 
 
@@ -77,7 +79,14 @@ def export_broker_files(bundle_directory: Path, output_directory: Path) -> None:
     output_directory.mkdir(parents=True, exist_ok=False, mode=0o700)
     restrict_private(output_directory, directory=True)
     for name in ("ca.pem", "broker.pem", "broker.key"):
-        shutil.copyfile(bundle_directory / name, output_directory / name)
+        if name == "broker.pem":
+            chain = certificate_chain(
+                (bundle_directory / name).read_bytes(),
+                (bundle_directory / "ca.pem").read_bytes(),
+            )
+            (output_directory / name).write_bytes(chain)
+        else:
+            shutil.copyfile(bundle_directory / name, output_directory / name)
 
     # Password is generated here, never passed in argv or sent to a server.
     password = secrets.token_urlsafe(32)
@@ -90,9 +99,15 @@ def export_broker_files(bundle_directory: Path, output_directory: Path) -> None:
     )
 
     (output_directory / "device.acl").write_text(acl)
+    identity = device_id(config["mac"], config["token"])
+    group = config.get("product_group", LEGACY_GROUP)
+    model = config["model"]
     (output_directory / "backend.acl").write_text(
-        "user homeassistant\ntopic read Winix/Conn/#\ntopic read Winix/Event/#\n"
-        "topic write Winix/Control/#\ntopic readwrite homeassistant/#\n"
+        "user homeassistant\n"
+        f"topic read {topic('Conn', identity, model, group)}\n"
+        f"topic read {topic('Event', identity, model, group)}\n"
+        f"topic write {topic('Control', identity, model, group)}\n"
+        "topic readwrite homeassistant/#\n"
     )
     (output_directory / "mosquitto.conf").write_text(
         broker_configuration(config["mqtt_port"])

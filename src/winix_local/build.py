@@ -25,6 +25,7 @@ FIXED_ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 CORE_FILES = (
     "__init__.py",
     "backend.py",
+    "ca_downloads.py",
     "certificate_setup.py",
     "catalog.json",
     "const.py",

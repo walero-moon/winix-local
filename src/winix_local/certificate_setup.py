@@ -16,14 +16,14 @@ import zipfile
 
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
-from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from .installation import InstallationConfig, load_bundle
-from .pki import create_bundle, private_write, write_configuration
+from .pki import certificate_chain, create_bundle, private_write, write_configuration
 from .private_storage import restrict_private
-from .wire import device_id, mac_id, topic, validate_model
+from .wire import LEGACY_GROUP, validate_group, device_id, mac_id, topic, validate_model
 
 MAX_PEM_BYTES = 32768
 CERTIFICATE_FILES = (
@@ -42,6 +42,7 @@ def validate_settings(values: Mapping) -> dict:
     settings: dict[str, Any] = {
         "mac": mac_id(values["mac"]),
         "model": validate_model(values["model"]),
+        "product_group": validate_group(values.get("product_group", LEGACY_GROUP)),
     }
     for field in ("server_host", "mqtt_host"):
         host = values[field]
@@ -141,10 +142,10 @@ def _verify_host(certificate: x509.Certificate, host: str) -> None:
                 "Server certificate must contain the exact configured DNS name"
             )
     else:
-        if address not in names.get_values_for_type(x509.IPAddress):
-            raise ValueError(
-                "Server certificate must contain the configured IP address"
-            )
+        if address not in names.get_values_for_type(
+            x509.IPAddress
+        ) or host not in names.get_values_for_type(x509.DNSName):
+            raise ValueError("Include the IP address as both an IP SAN and a DNS SAN")
 
 
 def validate_material(
@@ -214,6 +215,8 @@ def create_installation(
     mode: str,
     material: Mapping[str, str],
     retain_ca_key: bool,
+    *,
+    existing_token: Optional[str] = None,
 ) -> InstallationConfig:
     """Publish a complete new bundle or leave no bundle; never overwrite one."""
     settings = validate_settings(settings)
@@ -243,7 +246,9 @@ def create_installation(
             if retain_ca_key:
                 private_write(staging / "ca.key", _pem(material["ca.key"]))
             ca = _certificate(material["ca.pem"])
-            config = write_configuration(staging, ca=ca, **settings)
+            config = write_configuration(
+                staging, ca=ca, existing_token=existing_token, **settings
+            )
         else:
             issuer = (
                 validate_ca(material["ca.pem"], material["ca.key"])
@@ -251,16 +256,87 @@ def create_installation(
                 else None
             )
             config = create_bundle(
-                staging, issuer=issuer, retain_ca_key=retain_ca_key, **settings
+                staging,
+                issuer=issuer,
+                retain_ca_key=retain_ca_key,
+                existing_token=existing_token,
+                **settings,
             )
 
         staging.rename(directory)
     return config
 
 
+class RenewalError(ValueError):
+    """The original installation cannot safely be renewed."""
+
+
+def prepare_renewal(
+    original: Path,
+    staged: Path,
+    settings: Mapping,
+    mode: str,
+    material: Mapping[str, str],
+    retain_ca_key: bool,
+) -> InstallationConfig:
+    """Stage new leaves only under the same authority and MQTT identity."""
+    previous = load_bundle(original)
+    if previous["mac"] != settings["mac"] or previous["model"] != settings["model"]:
+        raise RenewalError("Device identity changed")
+    if previous.get("product_group", LEGACY_GROUP) != settings.get(
+        "product_group", LEGACY_GROUP
+    ):
+        raise RenewalError("Product group changed")
+
+    # Verify the original pin before accepting a stored or imported authority.
+    try:
+        original_pem = (original / "ca.pem").read_text()
+        original_ca = _certificate(original_pem)
+        pin = original_ca.fingerprint(hashes.SHA256())
+        public = json.loads((original / "provision.json").read_text())
+        if public["ca_sha256"] != pin.hex():
+            raise RenewalError("Original fingerprint mismatch")
+
+        credentials = dict(material)
+        if mode == "renew":
+            credentials = {"ca.pem": original_pem}
+            mode = "issuer"
+        elif mode not in ("issuer", "certificates"):
+            raise RenewalError("Cannot generate a new CA during renewal")
+
+        if _certificate(credentials["ca.pem"]).fingerprint(hashes.SHA256()) != pin:
+            raise RenewalError("The CA must match the original installation")
+
+        key_path = original / "ca.key"
+        if key_path.exists():
+            credentials.setdefault("ca.key", key_path.read_text())
+            retain_ca_key = True
+        if mode == "issuer" and not credentials.get("ca.key"):
+            raise RenewalError("Missing original signing key")
+    except RenewalError:
+        raise
+    except (KeyError, TypeError, ValueError, OSError) as error:
+        raise RenewalError("Restore the original CA and its credentials") from error
+
+    renewed = create_installation(
+        staged,
+        settings,
+        mode,
+        credentials,
+        retain_ca_key,
+        existing_token=previous["token"],
+    )
+    if "offline_device_ip" in previous:
+        renewed["offline_device_ip"] = previous["offline_device_ip"]
+        (staged / "bundle.json").write_text(json.dumps(renewed, indent=2) + "\n")
+
+    return renewed
+
+
 def broker_requirements(config: InstallationConfig) -> dict:
     """Express authentication and exact topic grants without a broker dialect."""
     identity = device_id(config["mac"], config["token"])
+    group = validate_group(config.get("product_group", LEGACY_GROUP))
     return {
         "host": config["mqtt_host"],
         "port": config["mqtt_port"],
@@ -268,15 +344,17 @@ def broker_requirements(config: InstallationConfig) -> dict:
         "require_client_certificate": True,
         "client_certificate_common_name": config["mac"],
         "device": {
-            "subscribe": [topic("Control", identity, config["model"])],
+            "subscribe": [topic("Control", identity, config["model"], group)],
             "publish": [
-                topic(kind, identity, config["model"]) for kind in ("Conn", "Event")
+                topic(kind, identity, config["model"], group)
+                for kind in ("Conn", "Event")
             ],
         },
         "home_assistant": {
-            "publish": [topic("Control", identity, config["model"])],
+            "publish": [topic("Control", identity, config["model"], group)],
             "subscribe": [
-                topic(kind, identity, config["model"]) for kind in ("Conn", "Event")
+                topic(kind, identity, config["model"], group)
+                for kind in ("Conn", "Event")
             ],
         },
     }
@@ -297,7 +375,10 @@ def export_artifact(directory: Path, kind: str) -> tuple[bytes, str, str]:
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w") as archive:
         for name in ("ca.pem", "broker.pem", "broker.key"):
-            archive.writestr(name, (directory / name).read_bytes())
+            body = (directory / name).read_bytes()
+            if name == "broker.pem":
+                body = certificate_chain(body, (directory / "ca.pem").read_bytes())
+            archive.writestr(name, body)
         archive.writestr(
             "requirements.json", json.dumps(broker_requirements(config), indent=2)
         )

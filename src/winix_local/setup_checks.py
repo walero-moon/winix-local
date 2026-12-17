@@ -8,6 +8,7 @@ import ssl
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
+from .ca_downloads import ca_download_paths
 from .installation import ProvisioningConfig
 
 ENDPOINT_TIMEOUT_SECONDS = 5
@@ -28,30 +29,22 @@ def verify_endpoints(config: ProvisioningConfig) -> None:
     if not isinstance(fingerprint, str) or len(fingerprint) != 64:
         raise EndpointCheckError("Use provision.json with its generated CA fingerprint")
 
-    connection = http.client.HTTPConnection(
-        config["server_host"], config["http_port"], timeout=ENDPOINT_TIMEOUT_SECONDS
-    )
     try:
-        connection.request("GET", "/ca.pem")
-        response = connection.getresponse()
-        if response.status != 200:
-            raise EndpointCheckError("The registration service did not serve /ca.pem")
-
-        ca_pem = response.read(MAX_CA_BYTES + 1)
-        if len(ca_pem) > MAX_CA_BYTES:
-            raise EndpointCheckError("The registration CA response is too large")
-    except (OSError, http.client.HTTPException) as error:
+        paths = ("/ca.pem", *ca_download_paths(fingerprint))
+    except ValueError as error:
         raise EndpointCheckError(
-            "The local registration HTTP listener is unreachable"
+            "Use provision.json with its generated CA fingerprint"
         ) from error
-    finally:
-        connection.close()
 
     try:
-        certificate = x509.load_pem_x509_certificate(ca_pem)
-        ca_der = certificate.public_bytes(serialization.Encoding.DER)
-        if hashlib.sha256(ca_der).hexdigest() != fingerprint.lower():
-            raise EndpointCheckError("The served CA does not match this installation")
+        for path in paths:
+            ca_pem = _download_ca(config, path)
+            certificate = x509.load_pem_x509_certificate(ca_pem)
+            ca_der = certificate.public_bytes(serialization.Encoding.DER)
+            if hashlib.sha256(ca_der).hexdigest() != fingerprint.lower():
+                raise EndpointCheckError(
+                    "The served CA does not match this installation"
+                )
 
         context = ssl.create_default_context(cadata=ca_pem.decode("ascii"))
         try:
@@ -83,3 +76,28 @@ def verify_endpoints(config: ProvisioningConfig) -> None:
         raise EndpointCheckError(
             "The configured MQTT listener is unreachable"
         ) from error
+
+
+def _download_ca(config: ProvisioningConfig, path: str) -> bytes:
+    connection = http.client.HTTPConnection(
+        config["server_host"], config["http_port"], timeout=ENDPOINT_TIMEOUT_SECONDS
+    )
+    try:
+        connection.request("GET", path)
+        response = connection.getresponse()
+        if response.status != 200:
+            raise EndpointCheckError(
+                "The registration service did not serve the required CA download URL. "
+                "Update Winix Local in HA before running setup."
+            )
+
+        ca_pem = response.read(MAX_CA_BYTES + 1)
+        if len(ca_pem) > MAX_CA_BYTES:
+            raise EndpointCheckError("The registration CA response is too large")
+        return ca_pem
+    except (OSError, http.client.HTTPException) as error:
+        raise EndpointCheckError(
+            "The local registration HTTP listener is unreachable"
+        ) from error
+    finally:
+        connection.close()

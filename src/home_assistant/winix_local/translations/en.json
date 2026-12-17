@@ -6,13 +6,14 @@
         "title": "Set up Winix Local",
         "menu_options": {
           "connection": "Set up certificates and local endpoints",
-          "existing": "Use an existing installation bundle"
+          "existing": "Use an existing installation bundle",
+          "replace": "Renew certificates with the original CA"
         },
         "description": "**Hold off on new pairings.** Official pairing may stop working after local setup, even after a Wi-Fi reset. [See issue #2](https://github.com/walero-moon/winix-local/issues/2).\n\nAlready set up? Use the existing installation bundle."
       },
       "connection": {
         "title": "Local connection settings",
-        "description": "**Firmware 7596 may keep the first CA through Wi-Fi resets.** If you have paired this purifier before, restore its original bundle before continuing.\n\nHA suggests an internal address for its local registration service. Check that the purifier can reach it on the HTTP/HTTPS ports below, and change it if needed. With HA Container, publish those ports and use the host machine's reachable LAN address. Configure HA's MQTT integration separately to use the same broker. Find the MAC and exact model with the setup tool's identify command. Only the 5510 has been hardware verified.",
+        "description": "**Before pairing**\n\n- The purifier may keep the first CA even after a Wi-Fi reset. Official pairing may stop working. [See issue #2](https://github.com/walero-moon/winix-local/issues/2).\n- Copy the MAC, model and product group from **identify**.\n- Check that the purifier can reach both HA ports and the broker. Publish the ports if you use HA Container.",
         "data": {
           "mac": "Purifier MAC address",
           "model": "Exact device model (for example 5520_US)",
@@ -20,7 +21,8 @@
           "http_port": "Registration HTTP port",
           "https_port": "Registration HTTPS port",
           "mqtt_host": "MQTT broker LAN hostname or IPv4 address",
-          "mqtt_port": "Purifier MQTT TLS port"
+          "mqtt_port": "Purifier MQTT TLS port",
+          "product_group": "Product group from identify (e.g. Air01 or Air06)"
         }
       },
       "certificate_source": {
@@ -28,7 +30,8 @@
         "menu_options": {
           "generate": "Generate a dedicated Winix CA and certificates",
           "issuer": "Issue certificates with my CA and signing key",
-          "certificates": "Import already-issued certificates"
+          "certificates": "Import already-issued certificates",
+          "renew": "Use the original signing key saved on HA"
         }
       },
       "generate": {
@@ -46,7 +49,7 @@
       },
       "certificates": {
         "title": "Import issued certificates",
-        "description": "Paste one CA and three certificate/key pairs signed directly by that CA (RSA, at least 2048 bits). The registration and broker certificates need server-auth usage and exact hostname/IP SANs. The device certificate needs client-auth usage and its CN must be the uppercase MAC without separators. CA signing key is optional; provide it only if you want HA to retain it. Private values are not prefilled after errors.",
+        "description": "Use one RSA CA and three matching certificate and key pairs. For numeric hosts, include the address as both an IP SAN and a DNS SAN. Use serverAuth for HA and MQTT and clientAuth for the purifier. The device CN must match the uppercase MAC without separators.\n\nKeep a private copy of your CA key.",
         "data": {
           "ca_pem": "CA certificate (PEM)",
           "ca_key": "Optional CA signing key (PEM)",
@@ -61,38 +64,50 @@
       },
       "confirm": {
         "title": "Create local installation",
-        "description": "**Before pairing, back up the installation folder.** Generating a different CA later may prevent the purifier from connecting.\n\n- **Device:** {model} (`{mac}`)\n- **MQTT broker:** `{mqtt_host}:{mqtt_port}`\n- **Save CA signing key:** {retained}\n\nSelect **Submit** to save the installation in HA.\n\n**Next steps**\n\n1. Open **Winix Local \u2192 Configure** and download the two setup files.\n2. Apply the broker certificate package and topic permissions to your MQTT broker.\n3. Follow [Connect the purifier](https://github.com/walero-moon/winix-local#5-connect-the-purifier) on your computer, starting on your usual Wi-Fi."
+        "description": "- **Device:** {model} (`{mac}`)\n- **MQTT broker:** `{mqtt_host}:{mqtt_port}`\n- **Save CA signing key:** {retained}\n\nSelect **Submit** to save the installation in HA.\n\n**Next steps**\n\n1. Open **Winix Local → Configure** and download the two setup files.\n2. Apply the broker certificate package and topic permissions to your MQTT broker.\n3. Follow [Connect the purifier](https://github.com/walero-moon/winix-local#5-connect-the-purifier) on your computer, starting on your usual Wi-Fi."
       },
       "existing": {
         "title": "Use an existing installation",
-        "description": "Enter the MAC for the bundle already installed at /config/winix_local/<MAC>/. Configure HA\u2019s MQTT integration to use the same broker.",
+        "description": "Enter the MAC for the bundle already installed at /config/winix_local/<MAC>/. Configure HA’s MQTT integration to use the same broker.",
         "data": {
           "mac": "Purifier MAC address"
         }
       },
       "installation_exists": {
         "title": "An installation already exists",
-        "description": "HA found saved files for {mac}. Reuse them to keep the original certificates and settings. If files are missing, restore your private backup.",
+        "description": "HA already has files for {mac}. Reuse them unless you need new certificates. Renewal keeps the same CA and device identity.",
         "menu_options": {
-          "reuse": "Use the saved installation"
+          "reuse": "Use the saved installation",
+          "replace": "Renew under the original CA"
+        }
+      },
+      "replace_confirm": {
+        "title": "Renew certificates?",
+        "description": "**{model} ({mac})**\n\nHA will back up the existing files under {backup_root} and keep the original CA, saved signing key and MQTT identity. A different CA will be rejected.\n\n1. Download the new broker package and provision.json under **Configure**.\n2. Install the new broker certificate and key. Check the topic permissions.\n3. If the endpoints changed, run setup again with the new file. Pairing may interrupt service.",
+        "data": {
+          "confirm_replacement": "I have a private backup and understand the broker changes"
         }
       }
     },
     "error": {
       "invalid_settings": "Check the exact model, MAC, LAN hosts and distinct registration ports.",
-      "invalid_certificates": "Certificates or keys are invalid, expired, mismatched, or incompatible with the required identity, issuer, hostname or purpose. Re-enter the PEM material; private values were not retained in the form.",
+      "invalid_certificates": "Check the issuer, keys, dates and purposes. For an IP address, include both IP and DNS SANs.",
       "creation_failed": "Could not create the private installation. Check directory access and certificate material.",
-      "invalid_bundle": "Bundle missing or invalid. Check /config/winix_local/<MAC>/."
+      "invalid_bundle": "Bundle missing or invalid. Check /config/winix_local/<MAC>/.",
+      "replacement_missing": "No saved installation for this MAC. Check the address or restore the original bundle.",
+      "replacement_not_confirmed": "Confirm that you have a backup and understand the broker changes.",
+      "replacement_failed": "Replacement failed. Check directory permissions and the backup folder before retrying. The original files were restored when possible.",
+      "original_ca_required": "Renewal stopped. Check the model and product group. Use the original CA and its signing key or import matching certificates. If files are missing, restore the original bundle."
     },
     "abort": {
-      "already_configured": "This purifier already has an entry. Use Configure on that entry to download its files."
+      "already_configured": "This purifier already has an HA entry. To renew certificates, back up the installation folder and remove the entry first. Its saved files stay on disk."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Download local setup files",
-        "description": "<a href=\"{broker}\" target=\"_self\">Download broker certificate package</a> \u2014 contains the broker\u2019s private key. Keep it private. Includes broker-neutral authentication and exact topic-permission requirements; apply these using your broker\u2019s own settings. The CA signing key is never included.\n\n<a href=\"{provision}\" target=\"_self\">Download public provisioning configuration</a> \u2014 use with `winix-local setup --config provision.json`. It contains no token, private key or Wi-Fi password.\n\nLinks expire after five minutes and require your administrator login to remain valid. Reopen this dialog for new links. HA\u2019s MQTT integration must use the same broker. Neither download changes the broker or purifier.{backup}"
+        "description": "<a href=\"{broker}\" target=\"_self\">Download broker certificate package</a> — contains the broker’s private key. Keep it private. Includes broker-neutral authentication and exact topic-permission requirements; apply these using your broker’s own settings. The CA signing key is never included.\n\n<a href=\"{provision}\" target=\"_self\">Download public provisioning configuration</a> — use with `winix-local setup --config provision.json`. It contains no token, private key or Wi-Fi password.\n\nLinks expire after five minutes and require your administrator login to remain valid. Reopen this dialog for new links. HA’s MQTT integration must use the same broker. Neither download changes the broker or purifier.{backup}"
       }
     },
     "abort": {

@@ -1,11 +1,53 @@
 """Validated shared air-purifier messages, scoped to the device model."""
 
+from dataclasses import dataclass
 import json
 import re
 from datetime import datetime, timezone
 from typing import Mapping, Union
 
-AIR_PURIFIER_GROUP = "Air01"
+# Bundles created before product group discovery always used Air01.
+LEGACY_GROUP = "Air01"
+SLEEP_MODELS = {"5510_US", "5520_US"}
+
+
+def validate_group(value: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", value
+    ):
+        raise ValueError("Expected a single ASCII product group")
+    return value
+
+
+@dataclass(frozen=True)
+class DeviceIdentity:
+    model: str
+    product_group: str
+    last_status: int
+    mcu_version: str
+    wifi_version: str
+
+    @classmethod
+    def parse(cls, data: bytes) -> "DeviceIdentity":
+        """Decode the five fixed-width fields of the GEN2 DP0101 response."""
+        if len(data) != 81:
+            raise ValueError("Expected the 81-byte GEN2 device identity")
+
+        def field(start: int, end: int) -> str:
+            value = data[start:end].split(bytes(1), 1)[0].decode("ascii")
+            if not value.isprintable():
+                raise ValueError("Invalid device identity field")
+            return value
+
+        return cls(
+            validate_model(field(0, 16)),
+            validate_group(field(16, 48)),
+            data[48],
+            field(49, 65),
+            field(65, 81),
+        )
+
+
 # Preserve the incoming payload length limit for both text and byte messages.
 MAX_TELEMETRY_LENGTH = 65536
 ALLOWED = {
@@ -27,13 +69,10 @@ def validate_model(value: str) -> str:
 
 
 def parse_device_model(identity: bytes) -> str:
-    """Read the NUL-delimited model in a DP0100 identity response."""
-    try:
-        model = identity.split(b"\x00", 1)[0].decode("ascii")
-    except UnicodeDecodeError as error:
-        raise ValueError("Device returned a non-ASCII model identifier") from error
-
-    return validate_model(model)
+    """Read only the model from legacy identity samples."""
+    if len(identity) == 81:
+        return DeviceIdentity.parse(identity).model
+    return validate_model(identity.split(bytes(1), 1)[0].decode("ascii"))
 
 
 def mac_id(value: str) -> str:
@@ -49,7 +88,9 @@ def device_id(mac: str, token: str) -> str:
     return mac_id(mac) + "_" + token
 
 
-def topic(kind: str, identity: str, model: str) -> str:
+def topic(
+    kind: str, identity: str, model: str, product_group: str = LEGACY_GROUP
+) -> str:
     if kind not in ("Control", "Conn", "Event"):
         raise ValueError("Unknown topic kind")
 
@@ -57,14 +98,20 @@ def topic(kind: str, identity: str, model: str) -> str:
     mac, token = identity.split("_")
     device_id(mac, token)
 
-    return f"Winix/{kind}/{AIR_PURIFIER_GROUP}/{model}/{identity}"
+    return f"Winix/{kind}/{validate_group(product_group)}/{model}/{identity}"
 
 
-def control(identity: str, attributes: Mapping[str, str], model: str) -> dict:
+def control(
+    identity: str,
+    attributes: Mapping[str, str],
+    model: str,
+    product_group: str = LEGACY_GROUP,
+) -> dict:
     model = validate_model(model)
 
     if not attributes or any(
-        key not in ALLOWED or value not in ALLOWED[key]
+        value not in ALLOWED.get(key, set())
+        and not (key == "A04" and value == "06" and model in SLEEP_MODELS)
         for key, value in attributes.items()
     ):
         raise ValueError("Unsupported control attribute/value")
@@ -79,14 +126,19 @@ def control(identity: str, attributes: Mapping[str, str], model: str) -> dict:
         "values": {
             "apiNo": "A211",
             "apiGroup": "001",
-            "deviceGroup": AIR_PURIFIER_GROUP,
+            "deviceGroup": validate_group(product_group),
             "modelId": model,
             "attributes": dict(attributes),
         },
     }
 
 
-def telemetry(payload: Union[str, bytes], identity: str, model: str) -> dict:
+def telemetry(
+    payload: Union[str, bytes],
+    identity: str,
+    model: str,
+    product_group: str = LEGACY_GROUP,
+) -> dict:
     model = validate_model(model)
 
     if len(payload) > MAX_TELEMETRY_LENGTH:
@@ -97,7 +149,10 @@ def telemetry(payload: Union[str, bytes], identity: str, model: str) -> dict:
         raise ValueError("Unexpected device identity")
 
     values = data["values"]
-    if values["deviceGroup"] != AIR_PURIFIER_GROUP or values["modelId"] != model:
+    if (
+        values["deviceGroup"] != validate_group(product_group)
+        or values["modelId"] != model
+    ):
         raise ValueError("Unexpected model")
     if values["apiNo"] not in ("A100", "A210", "A220", "A230", "A240"):
         raise ValueError("Unsupported event")

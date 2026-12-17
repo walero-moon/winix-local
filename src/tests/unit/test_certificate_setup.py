@@ -13,6 +13,8 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from winix_local.certificate_setup import (
     CERTIFICATE_FILES,
+    RenewalError,
+    prepare_renewal,
     create_installation,
     export_artifact,
     validate_material,
@@ -51,11 +53,80 @@ class CertificateSetupTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.destination = Path(self.temporary.name) / "installation"
 
-    def test_generated_key_survives_legacy_opt_out_and_public_export_has_no_secrets(
-        self,
-    ):
+    def test_renewal_refuses_a_new_authority_or_missing_original_key(self):
+        original = self.destination.parent / "original"
+        create_installation(original, SETTINGS, "generate", {}, False)
+        # Simulate a legacy installation that discarded its signing key.
+        (original / "ca.key").unlink()
+        snapshot = {p.name: p.read_bytes() for p in original.iterdir()}
+
+        for mode in ("generate", "renew", "issuer", "certificates"):
+            with self.subTest(mode=mode), self.assertRaises(RenewalError):
+                prepare_renewal(
+                    original, self.destination, SETTINGS, mode, self.material, True
+                )
+
+        self.assertFalse(self.destination.exists())
+        self.assertEqual(snapshot, {p.name: p.read_bytes() for p in original.iterdir()})
+
+    def test_renewal_preserves_token_and_ca_across_address_change(self):
+        previous = json.loads((self.source_path / "bundle.json").read_text())
+        settings = dict(SETTINGS, server_host="192.0.2.5", mqtt_host="192.0.2.7")
+        config = prepare_renewal(
+            self.source_path, self.destination, settings, "renew", {}, True
+        )
+        self.assertEqual(config["token"], previous["token"])
+        for name in ("ca.pem", "ca.key"):
+            self.assertEqual((self.destination / name).read_text(), self.material[name])
+
+        for name, host in (("auth", "server_host"), ("broker", "mqtt_host")):
+            cert = x509.load_pem_x509_certificate(
+                (self.destination / (name + ".pem")).read_bytes()
+            )
+            names = cert.extensions.get_extension_for_class(
+                x509.SubjectAlternativeName
+            ).value
+            self.assertEqual(names.get_values_for_type(x509.DNSName), [settings[host]])
+            self.assertEqual(
+                str(names.get_values_for_type(x509.IPAddress)[0]), settings[host]
+            )
+
+    def test_saved_issuer_can_recover_an_installation_without_a_retained_key(self):
+        original = self.destination.parent / "original"
+        previous = create_installation(
+            original, SETTINGS, "issuer", self.material, False
+        )
+        self.assertFalse((original / "ca.key").exists())
+
+        config = prepare_renewal(
+            original, self.destination, SETTINGS, "issuer", self.material, True
+        )
+        self.assertEqual(config["token"], previous["token"])
+        self.assertEqual(
+            (self.destination / "ca.key").read_text(), self.material["ca.key"]
+        )
+
+    def test_renewal_rejects_changed_group_or_pin(self):
+        with self.assertRaises(RenewalError):
+            prepare_renewal(
+                self.source_path,
+                self.destination,
+                dict(SETTINGS, product_group="Air06"),
+                "renew",
+                {},
+                True,
+            )
+
+        original = self.destination.parent / "original"
+        create_installation(original, SETTINGS, "generate", {}, True)
+        (original / "provision.json").write_text('{"ca_sha256":"wrong"}')
+        with self.assertRaises(RenewalError):
+            prepare_renewal(original, self.destination, SETTINGS, "renew", {}, True)
+        self.assertFalse(self.destination.exists())
+
+    def test_generated_ca_key_is_saved_and_public_export_has_no_secrets(self):
         config = create_installation(self.destination, SETTINGS, "generate", {}, False)
-        self.assertTrue((self.destination / "ca.key").is_file())
+        self.assertTrue((self.destination / "ca.key").exists())
         body, content_type, filename = export_artifact(self.destination, "provision")
         self.assertEqual(
             (content_type, filename), ("application/json", "provision.json")
@@ -67,7 +138,7 @@ class CertificateSetupTests(unittest.TestCase):
         self.assertNotIn(config["token"].encode(), body)
         self.assertNotIn(b"PRIVATE KEY", body)
 
-    def test_generated_key_retention_is_explicit(self):
+    def test_generated_key_retention_requested(self):
         create_installation(self.destination, SETTINGS, "generate", {}, True)
         self.assertTrue((self.destination / "ca.key").is_file())
 

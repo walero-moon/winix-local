@@ -54,6 +54,19 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("First experimental release.", notes)
         self.assertNotIn("Older notes", notes)
 
+    def test_beta_tag_uses_normalized_python_artifacts(self):
+        version = "0.2.0-beta.1"
+        for name in ("manifest.json", "pyproject.toml", "CHANGELOG.md"):
+            path = self.project / name
+            path.write_text(path.read_text().replace("0.1.0", version))
+
+        for path in self.output.iterdir():
+            path.rename(path.with_name(path.name.replace("0.1.0", "0.2.0b1")))
+
+        artifacts = prepare_release(self.project, "v" + version)
+        self.assertEqual(artifacts[1].name, "winix_local-0.2.0b1-py3-none-any.whl")
+        self.assertEqual(artifacts[2].name, "winix_local-0.2.0b1.tar.gz")
+
     def test_bad_tag_never_replaces_previous_artifact(self):
         archive = self.output / "winix_local.zip"
         archive.write_bytes(b"previous ZIP")

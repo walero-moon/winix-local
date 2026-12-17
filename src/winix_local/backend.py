@@ -1,13 +1,27 @@
 """Local registration HTTP/TLS listeners. No cloud calls or firmware routes."""
 
 import hmac
+import json
 import ssl
+import tempfile
 from pathlib import Path
 from typing import Optional, Union
 
 from aiohttp import web
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
 
+from .ca_downloads import ca_download_paths
 from .installation import InstallationConfig
+from .pki import certificate_chain
+
+
+def _registration_response(payload: dict) -> web.Response:
+    # Firmware 7596 looks for a quoted value immediately after each colon.
+    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    response = web.Response(body=body, content_type="application/json")
+    response.force_close()
+    return response
 
 
 class RegistrationServer:
@@ -20,7 +34,14 @@ class RegistrationServer:
         certificate_directory = self.directory
         self.ca = (certificate_directory / "ca.pem").read_bytes()
         self.device_cert = (certificate_directory / "device.pem").read_text()
-        self.device_key = (certificate_directory / "device.key").read_text()
+        device_key = serialization.load_pem_private_key(
+            (certificate_directory / "device.key").read_bytes(), password=None
+        )
+        self.device_key = device_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption(),
+        ).decode("ascii")
 
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -37,13 +58,20 @@ class RegistrationServer:
             ":".join([*default_ciphers, "AES256-SHA256", "AES128-SHA256"])
         )
 
-        self.context.load_cert_chain(
-            certificate_directory / "auth.pem", certificate_directory / "auth.key"
+        chain = certificate_chain(
+            (certificate_directory / "auth.pem").read_bytes(), self.ca
         )
+        with tempfile.TemporaryDirectory(prefix="winix-tls-") as temporary:
+            chain_path = Path(temporary) / "auth-chain.pem"
+            chain_path.write_bytes(chain)
+            self.context.load_cert_chain(chain_path, certificate_directory / "auth.key")
 
     async def start(self, bind="0.0.0.0"):
         app = web.Application(client_max_size=1024)
-        app.router.add_get("/ca.pem", self.get_ca)
+        ca = x509.load_pem_x509_certificate(self.ca)
+        fingerprint = ca.fingerprint(hashes.SHA256()).hex()
+        for path in ("/ca.pem", *ca_download_paths(), *ca_download_paths(fingerprint)):
+            app.router.add_get(path, self.get_ca)
         app.router.add_get("/auth/register/token/{mac}", self.get_token)
         app.router.add_get("/auth/register/auth/{mac}/{token}", self.get_auth)
 
@@ -65,7 +93,11 @@ class RegistrationServer:
             self.runner = None
 
     async def get_ca(self, request):
-        return web.Response(body=self.ca, content_type="application/x-pem-file")
+        response = web.Response(body=self.ca, content_type="application/x-pem-file")
+
+        # Close after the PEM, matching the lab server's download response.
+        response.force_close()
+        return response
 
     def matches(self, request):
         # CA is public; registration credentials are HTTPS only, exact MAC/token.
@@ -75,7 +107,7 @@ class RegistrationServer:
         if not self.matches(request):
             raise web.HTTPNotFound()
 
-        return web.json_response(
+        return _registration_response(
             {
                 "headers": {
                     "resultCode": "S100",
@@ -92,7 +124,7 @@ class RegistrationServer:
         ):
             raise web.HTTPNotFound()
 
-        return web.json_response(
+        return _registration_response(
             {
                 "headers": {
                     "resultCode": "S100",

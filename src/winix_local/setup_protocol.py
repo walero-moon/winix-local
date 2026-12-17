@@ -103,8 +103,8 @@ def server_body(
 ) -> bytes:
     """URI01 CA download enabled local auth TLS on a stock 5510_US.
 
-    Keep the empty default unless explicitly testing a separate auth CA.
-    MQTT trust and backend registration remain separate acceptance tests.
+    URI00 and URI01 populate separate MQTT and registration trust stores.
+    The caller supplies a distinct download URL for each one.
     """
     if not 1 <= broker_port <= 65535 or not 0 <= region <= 255:
         raise ValueError("port or region out of range")

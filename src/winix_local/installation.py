@@ -8,10 +8,14 @@ import json
 from pathlib import Path
 from typing import TypedDict, Union
 
-from .wire import device_id, validate_model
+from .wire import LEGACY_GROUP, device_id, validate_group, validate_model
 
 
-class ProvisioningConfig(TypedDict):
+class OptionalGroup(TypedDict, total=False):
+    product_group: str
+
+
+class ProvisioningConfig(OptionalGroup):
     """Public connection settings; safe to copy to the setup laptop."""
 
     mac: str
@@ -41,4 +45,5 @@ def load_bundle(directory: Union[str, Path]) -> InstallationConfig:
 
     device_id(config["mac"], config["token"])
     validate_model(config["model"])
+    validate_group(config.get("product_group", LEGACY_GROUP))
     return config

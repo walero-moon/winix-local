@@ -12,6 +12,27 @@ from winix_local import wire
 
 
 class WireTests(unittest.TestCase):
+    def test_product_group_is_validated_in_both_directions(self):
+        device = wire.device_id("AABBCCDDEEFF", "TESTTOKEN1")
+        for group in ("", "+", "Air01/other", "Air06#", "Air 06", "A" * 33):
+            with self.subTest(group=group), self.assertRaises(ValueError):
+                wire.topic("Event", device, "5520_AU", group)
+
+        data = wire.control(device, {"A04": "02"}, "5520_AU", "Air06")
+        data["values"]["apiNo"] = "A210"
+        self.assertEqual(
+            wire.telemetry(json.dumps(data), device, "5520_AU", "Air06"), {"A04": "02"}
+        )
+        with self.assertRaises(ValueError):
+            wire.telemetry(json.dumps(data), device, "5520_AU", "Air01")
+
+    def test_sleep_is_model_specific(self):
+        device = wire.device_id("AABBCCDDEEFF", "TESTTOKEN1")
+        for model in ("5510_US", "5520_US"):
+            wire.control(device, {"A04": "06"}, model)
+        with self.assertRaises(ValueError):
+            wire.control(device, {"A04": "06"}, "FUTURE_MODEL")
+
     def test_shared_controls_and_exact_model_topics(self):
         identity = wire.device_id("AA:BB:CC:DD:EE:FF", "TESTTOKEN1")
 

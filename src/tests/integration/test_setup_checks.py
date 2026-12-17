@@ -29,14 +29,19 @@ def unused_port():
 
 
 class ObservedRegistrationServer(RegistrationServer):
-    def __init__(self, directory, config, *, ca_body=None, ca_status=200):
+    def __init__(
+        self, directory, config, *, ca_body=None, ca_status=200, missing_auth=False
+    ):
         super().__init__(directory, config)
         self.ca_body = ca_body
         self.ca_status = ca_status
         self.requests = []
+        self.missing_auth = missing_auth
 
     async def get_ca(self, request):
         self.requests.append("ca")
+        if self.missing_auth and request.path.startswith("/auth-ca-"):
+            return web.Response(status=404)
         body = self.ca if self.ca_body is None else self.ca_body
         return web.Response(body=body, status=self.ca_status)
 
@@ -80,7 +85,12 @@ def make_legacy_certificates(directory):
 
 @asynccontextmanager
 async def local_services(
-    *, certificate_host="127.0.0.1", ca_body=None, ca_status=200, legacy=False
+    *,
+    certificate_host="127.0.0.1",
+    ca_body=None,
+    ca_status=200,
+    legacy=False,
+    missing_auth=False,
 ):
     broker_connected = asyncio.Event()
 
@@ -117,7 +127,11 @@ async def local_services(
                 public["ca_sha256"] = ca.fingerprint(hashes.SHA256()).hex()
             public["server_host"] = "127.0.0.1"
             registration = ObservedRegistrationServer(
-                directory, config, ca_body=ca_body, ca_status=ca_status
+                directory,
+                config,
+                ca_body=ca_body,
+                ca_status=ca_status,
+                missing_auth=missing_auth,
             )
             registration.prepare()
             await registration.start("127.0.0.1")
@@ -149,7 +163,7 @@ class EndpointReadinessTests(unittest.IsolatedAsyncioTestCase):
             await self.verify(services.config)
             await asyncio.wait_for(services.broker_connected.wait(), timeout=1)
 
-            self.assertEqual(services.registration.requests, ["ca"])
+            self.assertEqual(services.registration.requests, ["ca"] * 3)
             self.assertTrue(services.broker_connected.is_set())
 
     async def test_legacy_bundle_still_requires_its_pinned_ca_and_correct_hostname(
@@ -158,7 +172,7 @@ class EndpointReadinessTests(unittest.IsolatedAsyncioTestCase):
         async with local_services(legacy=True) as services:
             await self.verify(services.config)
             await asyncio.wait_for(services.broker_connected.wait(), timeout=1)
-            self.assertEqual(services.registration.requests, ["ca"])
+            self.assertEqual(services.registration.requests, ["ca"] * 3)
 
         async with local_services(legacy=True) as services:
             services.config["ca_sha256"] = "0" * 64
@@ -182,6 +196,13 @@ class EndpointReadinessTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(services.registration.requests, ["ca"])
             self.assertFalse(services.broker_connected.is_set())
 
+    async def test_missing_registration_ca_route_stops_before_mqtt_probe(self):
+        async with local_services(missing_auth=True) as services:
+            with self.assertRaisesRegex(EndpointCheckError, "Update Winix Local in HA"):
+                await self.verify(services.config)
+            self.assertEqual(services.registration.requests, ["ca"] * 3)
+            self.assertFalse(services.broker_connected.is_set())
+
     async def test_missing_pin_stops_before_contacting_services(self):
         async with local_services() as services:
             del services.config["ca_sha256"]
@@ -203,7 +224,7 @@ class EndpointReadinessTests(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaisesRegex(EndpointCheckError, message):
                         await self.verify(services.config)
 
-                    expected_requests = [] if field == "http_port" else ["ca"]
+                    expected_requests = [] if field == "http_port" else ["ca"] * 3
                     self.assertEqual(services.registration.requests, expected_requests)
                     self.assertFalse(services.broker_connected.is_set())
 
@@ -212,7 +233,7 @@ class EndpointReadinessTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(EndpointCheckError, "TLS verification failed"):
                 await self.verify(services.config)
 
-            self.assertEqual(services.registration.requests, ["ca"])
+            self.assertEqual(services.registration.requests, ["ca"] * 3)
             self.assertFalse(services.broker_connected.is_set())
 
     async def test_ca_download_is_bounded_and_requires_successful_http(self):

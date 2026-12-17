@@ -5,6 +5,7 @@ from dataclasses import FrozenInstanceError
 import io
 import struct
 import unittest
+from tests.identity import identity_bytes
 from unittest.mock import patch
 
 from winix_local.networks import WifiNetwork, decode_scan, scan_networks
@@ -144,7 +145,7 @@ class ScanDecoderTests(unittest.TestCase):
 class ScanRequestTests(unittest.TestCase):
     def test_single_connection_sends_only_handshake_and_scan(self):
         fixture = FixtureSocket(
-            response(1, b"5520_US\x001.0.3") + response(3, scan_body(network_record()))
+            response(1, identity_bytes()) + response(3, scan_body(network_record()))
         )
         with (
             patch(
@@ -166,7 +167,7 @@ class ScanRequestTests(unittest.TestCase):
         self.assertEqual(fixture.responses, b"")
 
     def test_model_mismatch_stops_before_scan_or_configuration(self):
-        fixture = FixtureSocket(response(1, b"5520_US\x001.0.3"))
+        fixture = FixtureSocket(response(1, identity_bytes()))
         with (
             patch(
                 "winix_local.networks.socket.create_connection", return_value=fixture

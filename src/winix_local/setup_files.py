@@ -17,7 +17,7 @@ from .pki import create_bundle, private_write
 from .prepare_broker import export_broker_files
 from .private_storage import restrict_private
 from .provision import validate_hostname
-from .wire import mac_id, validate_model
+from .wire import LEGACY_GROUP, validate_group, mac_id, validate_model
 
 STATE_VERSION = 1
 STATE_FILENAME = "setup.json"
@@ -117,7 +117,7 @@ def _reuse_existing(root: Path, settings: Mapping[str, object]) -> PreparedSetup
     state_path = root / STATE_FILENAME
     if state_path.is_symlink() or not state_path.is_file():
         raise SetupFilesError(
-            "Setup directory is not a completed guided setup; restore its original files"
+            "Setup directory is not a completed guided setup. Restore the original files before retrying."
         )
 
     try:
@@ -127,7 +127,11 @@ def _reuse_existing(root: Path, settings: Mapping[str, object]) -> PreparedSetup
 
     if not isinstance(state, dict) or state.get("version") != STATE_VERSION:
         raise SetupFilesError("Unsupported saved setup state")
-    if state.get("settings") != settings:
+
+    previous = state.get("settings")
+    if isinstance(previous, dict):
+        previous.setdefault("product_group", LEGACY_GROUP)
+    if previous != settings:
         raise SetupFilesError(
             "Setup settings differ from this directory; restore the original settings and CA"
         )
@@ -179,6 +183,7 @@ def prepare_setup(
     *,
     mac: str,
     model: str,
+    product_group: str = LEGACY_GROUP,
     server_host: str,
     mqtt_host: str,
     mqtt_port: int = 8883,
@@ -189,6 +194,7 @@ def prepare_setup(
     settings: ProvisioningConfig = {
         "mac": mac_id(mac),
         "model": validate_model(model),
+        "product_group": validate_group(product_group),
         "server_host": validate_hostname(server_host),
         "mqtt_host": validate_hostname(mqtt_host),
         "mqtt_port": mqtt_port,

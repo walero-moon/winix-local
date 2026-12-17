@@ -16,6 +16,7 @@ import socket
 import sys
 from typing import Optional
 
+from .ca_downloads import ca_download_paths
 from .installation import ProvisioningConfig
 from .setup_protocol import (
     handshake,
@@ -26,7 +27,7 @@ from .setup_protocol import (
     server_body,
     wifi_body,
 )
-from .wire import mac_id, parse_device_model, validate_model
+from .wire import DeviceIdentity, LEGACY_GROUP, mac_id, validate_group, validate_model
 
 SETUP_TIMEOUT_SECONDS = 10
 HANDSHAKE_COMMAND = 1
@@ -53,6 +54,9 @@ def build_parser() -> argparse.ArgumentParser:
     init_parser.add_argument(
         "--model",
         help="Exact device model; omit to discover it over the purifier setup hotspot",
+    )
+    init_parser.add_argument(
+        "--product-group", help="Product group from identify, e.g. Air06"
     )
     init_parser.add_argument("--setup-host", default="192.168.43.1")
     init_parser.add_argument("--setup-port", type=int, default=47000)
@@ -110,7 +114,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     identify_parser = commands.add_parser(
-        "identify", help="Read the purifier MAC and model without changing its settings"
+        "identify",
+        help="Read MAC, model, product group and firmware without changing settings",
     )
     identify_parser.add_argument("--mac", help="Optional full MAC fallback")
     identify_parser.add_argument("--setup-host", default="192.168.43.1")
@@ -126,6 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def initialize_installation(args: argparse.Namespace) -> None:
     """Validate all inputs before generating any private installation files."""
+    print(PROVISION_WARNING)
     mac = mac_id(args.mac)
     validate_hostname(args.server_host)
     validate_hostname(args.mqtt_host)
@@ -141,11 +147,17 @@ def initialize_installation(args: argparse.Namespace) -> None:
         ipaddress.IPv4Address(args.server_host)
         ipaddress.IPv4Address(args.offline_device_ip)
 
-    model = (
-        validate_model(args.model)
-        if args.model is not None
-        else discover_device_model(mac, args.setup_host, args.setup_port)
-    )
+    if args.model is None:
+        device = discover_device_identity(mac, args.setup_host, args.setup_port)
+        model = device.model
+        group = device.product_group
+        if args.product_group is not None and args.product_group != group:
+            raise ValueError("Device product group differs from --product-group")
+    else:
+        model = validate_model(args.model)
+        group = validate_group(
+            args.product_group if args.product_group is not None else LEGACY_GROUP
+        )
 
     # Bundle creation is imported here so command parsing stays lightweight.
     from .pki import create_bundle
@@ -159,6 +171,7 @@ def initialize_installation(args: argparse.Namespace) -> None:
         http_port=args.http_port,
         https_port=args.https_port,
         model=model,
+        product_group=group,
     )
 
     if args.offline_device_ip:
@@ -184,6 +197,7 @@ def load_provisioning_config(path: Path) -> ProvisioningConfig:
     validate_hostname(config["mqtt_host"])
 
     validate_model(config["model"])
+    validate_group(config.get("product_group", LEGACY_GROUP))
 
     return config
 
@@ -193,13 +207,14 @@ def verify_device(
     key: bytes,
     nonce: bytes,
     expected_model: Optional[str] = None,
-) -> str:
+) -> DeviceIdentity:
     """Identify the peer before any configuration messages are sent."""
     connection.sendall(handshake(nonce))
     device_identity = decrypt_response(
         read_response(connection), key, HANDSHAKE_COMMAND
     )
-    model = parse_device_model(device_identity)
+    device = DeviceIdentity.parse(device_identity)
+    model = device.model
 
     if expected_model is not None and model != expected_model:
         raise ValueError(
@@ -208,10 +223,12 @@ def verify_device(
         )
 
     print(f"{model} identity verified.")
-    return model
+    return device
 
 
-def discover_device_model(mac: str, setup_host: str, setup_port: int) -> str:
+def discover_device_identity(
+    mac: str, setup_host: str, setup_port: int
+) -> DeviceIdentity:
     """Use the read-only setup handshake to discover the model for a new bundle."""
     nonce = secrets.token_bytes(4)
     key = secret_key(nonce, mac)
@@ -228,14 +245,14 @@ def configure_servers(
     """DP0200 must succeed before Wi-Fi credentials change the connection."""
     download_base_url = f"http://{config['server_host']}:{config['http_port']}"
     auth_url = f"https://{config['server_host']}:{config['https_port']}/auth"
-    ca_url = download_base_url + "/ca.pem"
+    mqtt_ca_path, auth_ca_path = ca_download_paths(config.get("ca_sha256"))
 
     body = server_body(
-        ca_url,
+        download_base_url + mqtt_ca_path,
         auth_url,
         config["mqtt_host"],
         config["mqtt_port"],
-        auth_ca_url=ca_url,
+        auth_ca_url=download_base_url + auth_ca_path,
     )
     connection.sendall(encrypted_request(SERVER_SETTINGS_COMMAND, body, key))
     reply = decrypt_response(read_response(connection), key, SERVER_SETTINGS_COMMAND)
@@ -264,6 +281,7 @@ def provision_device(args: argparse.Namespace) -> None:
     # Validate credential structure before changing any server settings.
     credentials = b""
     if not args.check_only:
+        print(PROVISION_WARNING)
         password = getpass.getpass("Target Wi-Fi password: ")
         credentials = wifi_body(args.ssid, password, args.bssid)
 
@@ -274,6 +292,21 @@ def provision_device(args: argparse.Namespace) -> None:
         args.setup_port,
         check_only=args.check_only,
     )
+
+
+PROVISION_WARNING = (
+    "Warning: The purifier may keep this CA across Wi-Fi resets and stop accepting "
+    "official pairing. Back up the original bundle and signing key. "
+    "Have DNS and NTP ready before joining Wi-Fi."
+)
+
+
+def check_product_group(device: DeviceIdentity, config: ProvisioningConfig) -> None:
+    if device.product_group != config.get("product_group", LEGACY_GROUP):
+        raise ValueError(
+            f"Purifier reports {device.product_group}. Check the installation product group "
+            "before provisioning. No settings were sent."
+        )
 
 
 def apply_configuration(
@@ -291,7 +324,9 @@ def apply_configuration(
     with socket.create_connection(
         (setup_host, setup_port), timeout=SETUP_TIMEOUT_SECONDS
     ) as connection:
-        verify_device(connection, key, nonce, expected_model=config["model"])
+        device = verify_device(connection, key, nonce, expected_model=config["model"])
+        check_product_group(device, config)
+
         if check_only:
             return
 
@@ -326,8 +361,13 @@ def main(argv=None) -> None:
                 "Put the purifier in pairing mode, join its WINIX SMART Wi-Fi, "
                 "then press Enter: "
             )
-        mac, model = identify_device(args.setup_host, args.setup_port, mac=args.mac)
-        print(f"MAC: {mac}\nModel: {model}")
+        mac, device = identify_device(args.setup_host, args.setup_port, mac=args.mac)
+        print(
+            f"MAC: {mac}\nModel: {device.model}\nProduct group: {device.product_group}"
+        )
+        print(
+            f"Last status: {device.last_status}\nMCU firmware: {device.mcu_version}\nWi-Fi firmware: {device.wifi_version}"
+        )
     elif args.command == "init":
         initialize_installation(args)
     elif args.command == "setup":

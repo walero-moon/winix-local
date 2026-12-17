@@ -6,8 +6,9 @@ from homeassistant.util.percentage import (
     percentage_to_ordered_list_item,
 )
 
-from .entity import WinixEntity
 from ._core.const import FAN_SPEED, MODE, POWER
+from ._core.wire import SLEEP_MODELS
+from .entity import WinixEntity
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -26,6 +27,8 @@ class WinixFan(WinixEntity, FanEntity):
 
     def __init__(self, coordinator):
         super().__init__(coordinator, "fan", None)
+        if coordinator.model in SLEEP_MODELS:
+            self._attr_preset_modes = [*MODE.names, "sleep"]
 
     @property
     def is_on(self):
@@ -43,6 +46,12 @@ class WinixFan(WinixEntity, FanEntity):
 
     @property
     def preset_mode(self):
+        if (
+            "sleep" in self._attr_preset_modes
+            and self.coordinator.attributes.get(FAN_SPEED.attribute) == "06"
+        ):
+            return "sleep"
+
         return MODE.decode(self.coordinator.attributes.get(MODE.attribute))
 
     async def async_turn_on(self, percentage=None, preset_mode=None, **kwargs):
@@ -71,6 +80,12 @@ class WinixFan(WinixEntity, FanEntity):
         )
 
     async def async_set_preset_mode(self, preset_mode):
+        if preset_mode == "sleep" and preset_mode in self._attr_preset_modes:
+            await self.coordinator.send(
+                {POWER.attribute: POWER.encode("on"), FAN_SPEED.attribute: "06"}
+            )
+            return
+
         await self.coordinator.send(
             {
                 POWER.attribute: POWER.encode("on"),

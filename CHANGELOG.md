@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.2.0-beta.1] - 2026-12-17
+
+> [!WARNING]
+> Hold off on new pairings. Firmware 7596 may keep the first CA through Wi-Fi
+> resets and prevent official pairing. This beta can't recover a lost signing
+> key or clear the purifier's CA. See [issue #2](https://github.com/walero-moon/winix-local/issues/2).
+
+Back up your entire `/config/winix_local/<MAC>/` folder privately before updating.
+If your purifier works, update HA and check telemetry without pairing again.
+Use the [beta instructions](https://github.com/walero-moon/winix-local/blob/v0.2.0-beta.1/README.md)
+for matching downloads. v0.1.10 remains the stable release.
+
+- Identify the product group and firmware versions. Use the group in MQTT topics.
+  Older installations default to Air01.
+- Renew certificates using the original CA. HA checks its fingerprint, keeps
+  the device identity and backs up the original installation.
+- Keep generated signing keys and warn before pairing, as in v0.1.10.
+- Serve separate registration and MQTT CA URLs and check both before setup.
+  Match the TLS certificate format used in the 5510 lab.
+
 ## [0.1.10] - 2026-12-16
 
 > [!WARNING]

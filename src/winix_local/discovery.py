@@ -15,7 +15,7 @@ import sys
 from typing import Optional, Tuple
 
 from .setup_protocol import secret_key
-from .wire import mac_id, validate_model
+from .wire import DeviceIdentity, mac_id, validate_model
 
 NEIGHBOR_COMMAND_TIMEOUT_SECONDS = 5
 _MAC_PATTERN = re.compile(
@@ -182,8 +182,8 @@ def identify_device(
     setup_port: int = 47000,
     mac: Optional[str] = None,
     expected_model: Optional[str] = None,
-) -> Tuple[str, str]:
-    """Return a verified MAC/model using one read-only setup connection.
+) -> Tuple[str, DeviceIdentity]:
+    """Return the verified MAC and identity using one read-only setup connection.
 
     An explicit MAC skips neighbor discovery. This supports manual fallback and
     environments whose operating system cannot expose the directly connected MAC.
@@ -215,7 +215,7 @@ def identify_device(
 
             nonce = secrets.token_bytes(4)
             key = secret_key(nonce, candidate)
-            model = verify_device(connection, key, nonce, expected_model)
+            device = verify_device(connection, key, nonce, expected_model)
     except DiscoveryError:
         raise
     except (OSError, EOFError, ValueError) as error:
@@ -224,4 +224,4 @@ def identify_device(
             "connection and full device MAC"
         ) from error
 
-    return candidate, model
+    return candidate, device

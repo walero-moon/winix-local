@@ -3,11 +3,14 @@
 import struct
 import subprocess
 import unittest
+from tests.identity import identity_bytes
+from winix_local.wire import DeviceIdentity
 from unittest.mock import Mock, patch
 
 from winix_local.discovery import DiscoveryError, discover_peer_mac, identify_device
 from winix_local.setup_protocol import crypt, header, secret_key
 
+DEVICE = DeviceIdentity.parse(identity_bytes())
 PEER = "192.168.43.1"
 MAC = "AABB0CDDEE10"
 LOCAL = "192.168.43.2"
@@ -19,6 +22,19 @@ def command_result(output, returncode=0):
 
 
 class NeighborDiscoveryTests(unittest.TestCase):
+    def test_gen2_full_identity_and_invalid_replies(self):
+        self.assertEqual(
+            DeviceIdentity.parse(identity_bytes("5520_AU", "Air06")),
+            DeviceIdentity("5520_AU", "Air06", 0, "1.0.3", "7596"),
+        )
+        for payload in (
+            identity_bytes()[:-1],
+            identity_bytes(group="Air/#"),
+            identity_bytes(group=""),
+        ):
+            with self.assertRaises(ValueError):
+                DeviceIdentity.parse(payload)
+
     def test_macos_exact_peer_and_short_octets(self):
         output = (
             "? (192.168.43.10) at aa:bb:cc:dd:ee:ff on en0 ifscope [ethernet]\n"
@@ -277,7 +293,7 @@ class IdentityDiscoveryTests(unittest.TestCase):
             self.assertEqual(key, secret_key(b"1234", MAC))
             self.assertEqual(nonce, b"1234")
             self.assertEqual(expected_model, "5520_US")
-            return "5520_US"
+            return DEVICE
 
         with (
             patch(
@@ -288,7 +304,7 @@ class IdentityDiscoveryTests(unittest.TestCase):
             patch("winix_local.provision.verify_device", side_effect=verify),
         ):
             self.assertEqual(
-                identify_device(PEER, 47000, expected_model="5520_US"), (MAC, "5520_US")
+                identify_device(PEER, 47000, expected_model="5520_US"), (MAC, DEVICE)
             )
 
         self.assertEqual(order, ["connect", "neighbor", "handshake"])
@@ -306,11 +322,9 @@ class IdentityDiscoveryTests(unittest.TestCase):
             patch(
                 "winix_local.discovery.discover_peer_mac", return_value=MAC
             ) as discover,
-            patch("winix_local.provision.verify_device", return_value="5520_US"),
+            patch("winix_local.provision.verify_device", return_value=DEVICE),
         ):
-            self.assertEqual(
-                identify_device(expected_model="5520_US"), (MAC, "5520_US")
-            )
+            self.assertEqual(identify_device(expected_model="5520_US"), (MAC, DEVICE))
 
         discover.assert_called_once_with(PEER, local_ip=LOCAL)
         connection.getsockname.assert_called_once()
@@ -340,7 +354,7 @@ class IdentityDiscoveryTests(unittest.TestCase):
                     raise AssertionError("Discovery sent a configuration request")
 
                 nonce = request[-4:]
-                encrypted = crypt(b"5520_US\x001.0.3", secret_key(nonce, MAC))
+                encrypted = crypt(identity_bytes(), secret_key(nonce, MAC))
                 self.reply.extend(
                     struct.pack("<I", 16 + len(encrypted))
                     + header(1, response=True)
@@ -367,7 +381,7 @@ class IdentityDiscoveryTests(unittest.TestCase):
                 ):
                     if candidate == MAC:
                         self.assertEqual(
-                            identify_device(expected_model="5520_US"), (MAC, "5520_US")
+                            identify_device(expected_model="5520_US"), (MAC, DEVICE)
                         )
                     else:
                         with self.assertRaises(DiscoveryError):
@@ -383,12 +397,10 @@ class IdentityDiscoveryTests(unittest.TestCase):
                 "winix_local.discovery.socket.create_connection", return_value=manager
             ),
             patch("winix_local.discovery.discover_peer_mac") as discover,
-            patch(
-                "winix_local.provision.verify_device", return_value="5520_US"
-            ) as verify,
+            patch("winix_local.provision.verify_device", return_value=DEVICE) as verify,
         ):
             self.assertEqual(
-                identify_device(PEER, 47000, mac="aa:bb:0c:dd:ee:10"), (MAC, "5520_US")
+                identify_device(PEER, 47000, mac="aa:bb:0c:dd:ee:10"), (MAC, DEVICE)
             )
 
         discover.assert_not_called()

@@ -94,6 +94,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 await self.check_model_runtime(model, display_name, sensor_count)
 
     async def check_model_runtime(self, model, display_name, sensor_count):
+        group = "Air06" if model == "FUTURE_MODEL" else "Air01"
         for name in ("config_flow", "sensor", "switch", "fan", "_core.backend"):
             importlib.import_module("custom_components.winix_local." + name)
         from custom_components.winix_local.coordinator import WinixCoordinator
@@ -112,6 +113,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                     "mac": "AABBCCDDEEFF",
                     "token": "TESTTOKEN1",
                     "model": model,
+                    "product_group": group,
                     "server_host": "127.0.0.1",
                     "mqtt_host": "127.0.0.1",
                     "mqtt_port": 8883,
@@ -146,8 +148,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     [call.args[1] for call in subscribe.call_args_list],
                     [
-                        f"Winix/Conn/Air01/{model}/{coordinator.device_id}",
-                        f"Winix/Event/Air01/{model}/{coordinator.device_id}",
+                        f"Winix/Conn/{group}/{model}/{coordinator.device_id}",
+                        f"Winix/Event/{group}/{model}/{coordinator.device_id}",
                     ],
                 )
                 self.assertFalse(coordinator.online)
@@ -158,7 +160,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                     "header": {"deviceId": coordinator.device_id},
                     "values": {
                         "modelId": model,
-                        "deviceGroup": "Air01",
+                        "deviceGroup": group,
                         "apiNo": "A210",
                         "attributes": {
                             "A02": "1",
@@ -202,7 +204,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 await fan.async_set_percentage(25)
                 self.assertEqual(
                     publish.call_args.args[1],
-                    f"Winix/Control/Air01/{model}/{coordinator.device_id}",
+                    f"Winix/Control/{group}/{model}/{coordinator.device_id}",
                 )
                 sent = json.loads(publish.call_args.args[2])
                 self.assertEqual(sent["values"]["modelId"], model)
@@ -212,6 +214,16 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(publish.call_args.kwargs["retain"])
                 self.assertEqual(fan.percentage, 50)  # no optimistic state
                 self.assertFalse(PlasmaSwitch(coordinator).is_on)
+                if model in ("5510_US", "5520_US"):
+                    self.assertIn("sleep", fan.preset_modes)
+                    await fan.async_set_preset_mode("sleep")
+                    sent = json.loads(publish.call_args.args[2])["values"]
+                    self.assertEqual(sent["attributes"]["A04"], "06")
+                    self.assertEqual(sent["deviceGroup"], group)
+                    coordinator.attributes["A04"] = "06"
+                    self.assertEqual(fan.preset_mode, "sleep")
+                else:
+                    self.assertNotIn("sleep", fan.preset_modes)
 
                 add = Mock()
                 entry = Mock(runtime_data=coordinator)
@@ -585,9 +597,131 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             sentinel.write_text("existing")
             result = await flow.async_step_confirm({})
             self.assertEqual(result["step_id"], "installation_exists")
-            self.assertEqual(result["menu_options"], ["reuse"])
+            self.assertEqual(result["menu_options"], ["reuse", "replace"])
             self.assertEqual(sentinel.read_text(), "existing")
             await hass.async_stop()
+
+    async def test_replacement_requires_consent_and_preserves_complete_bundle(self):
+        from custom_components.winix_local.config_flow import WinixLocalFlow
+        from custom_components.winix_local._core.pki import create_bundle
+
+        settings = dict(
+            mac="AABBCCDDEEFF",
+            model="5520_US",
+            server_host="ha.test",
+            mqtt_host="mqtt.test",
+            http_port=18080,
+            https_port=18443,
+            mqtt_port=8883,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            hass = HomeAssistant(directory)
+            bundle = Path(directory) / "winix_local/AABBCCDDEEFF"
+            create_bundle(bundle, **settings)
+            (bundle / "owner-note").write_text("keep this too")
+            original = {path.name: path.read_bytes() for path in bundle.iterdir()}
+            flow = WinixLocalFlow()
+            flow.hass = hass
+            flow.async_set_unique_id = AsyncMock()
+            flow._abort_if_unique_id_configured = Mock()
+            flow.async_create_entry = Mock(return_value={"type": "create_entry"})
+
+            result = await flow.async_step_connection(settings)
+            self.assertEqual(result["step_id"], "installation_exists")
+            await flow.async_step_replace()
+            result = await flow.async_step_renew()
+            self.assertEqual(result["step_id"], "replace_confirm")
+            for inputs in ({}, {"confirm_replacement": False}):
+                result = await flow.async_step_replace_confirm(inputs)
+                self.assertEqual(
+                    result["errors"], {"base": "replacement_not_confirmed"}
+                )
+                self.assertEqual(
+                    original, {p.name: p.read_bytes() for p in bundle.iterdir()}
+                )
+                self.assertFalse((bundle.parent / "backups").exists())
+
+            result = await flow.async_step_replace_confirm(
+                {"confirm_replacement": True}
+            )
+            self.assertEqual(result["type"], "create_entry")
+            entry = flow.async_create_entry.call_args.kwargs["data"]
+            self.assertEqual(set(entry), {"mac", "backup_path"})
+            backup = Path(directory) / entry["backup_path"]
+            self.assertEqual(
+                original, {p.name: p.read_bytes() for p in backup.iterdir()}
+            )
+            self.assertEqual((bundle / "ca.pem").read_bytes(), original["ca.pem"])
+            self.assertEqual((bundle / "ca.key").read_bytes(), original["ca.key"])
+            self.assertEqual(
+                json.loads((bundle / "bundle.json").read_bytes())["token"],
+                json.loads(original["bundle.json"])["token"],
+            )
+            self.assertNotEqual(
+                (bundle / "auth.pem").read_bytes(), original["auth.pem"]
+            )
+            self.assertTrue((bundle / "ca.key").exists())
+            self.assertEqual(flow._material, {})
+            if os.name != "nt":
+                for path in [
+                    backup.parent.parent,
+                    backup.parent,
+                    backup,
+                    *backup.rglob("*"),
+                ]:
+                    self.assertEqual(
+                        path.stat().st_mode & 0o777, 0o700 if path.is_dir() else 0o600
+                    )
+            await hass.async_stop()
+
+    async def test_managed_replacement_reaches_confirmation_without_writing(self):
+        from custom_components.winix_local.config_flow import WinixLocalFlow
+        from homeassistant.config_entries import ConfigEntries
+
+        settings = dict(
+            mac="AABBCCDDEEFF",
+            model="5520_US",
+            server_host="ha.test",
+            mqtt_host="mqtt.test",
+            http_port=18080,
+            https_port=18443,
+            mqtt_port=8883,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = Path(directory) / "winix_local/AABBCCDDEEFF"
+            bundle.mkdir(parents=True)
+            (bundle / "keep").write_text("original")
+            hass = HomeAssistant(directory)
+            hass.config_entries = ConfigEntries(hass, {})
+            await hass.config_entries.async_initialize()
+            manager = hass.config_entries.flow
+            try:
+                with patch(
+                    "homeassistant.config_entries._async_get_flow_handler",
+                    AsyncMock(return_value=WinixLocalFlow),
+                ):
+                    result = await manager.async_init(
+                        "winix_local", context={"source": "user"}
+                    )
+                    flow_id = result["flow_id"]
+                    await manager.async_configure(flow_id, {"next_step_id": "replace"})
+                    result = await manager.async_configure(flow_id, settings)
+                    self.assertEqual(result["step_id"], "certificate_source")
+                    self.assertNotIn("generate", result["menu_options"])
+                    result = await manager.async_configure(
+                        flow_id, {"next_step_id": "renew"}
+                    )
+                    self.assertEqual(result["step_id"], "replace_confirm")
+                    result = await manager.async_configure(
+                        flow_id, {"confirm_replacement": False}
+                    )
+                    self.assertEqual(
+                        result["errors"], {"base": "replacement_not_confirmed"}
+                    )
+                    self.assertEqual((bundle / "keep").read_text(), "original")
+                    manager.async_abort(flow_id)
+            finally:
+                await hass.async_stop()
 
     async def test_reuse_keeps_existing_credentials_without_creating_backup(self):
         from custom_components.winix_local.config_flow import WinixLocalFlow
@@ -606,28 +740,97 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             hass = HomeAssistant(directory)
             bundle = Path(directory) / "winix_local/AABBCCDDEEFF"
             create_bundle(bundle, **settings)
-            original = {file.name: file.read_bytes() for file in bundle.iterdir()}
+            original = (bundle / "bundle.json").read_bytes()
             flow = WinixLocalFlow()
             flow.hass = hass
             flow.async_set_unique_id = AsyncMock()
             flow._abort_if_unique_id_configured = Mock()
             flow.async_create_entry = Mock(return_value={"type": "create_entry"})
-            menu = await flow.async_step_user()
-            self.assertEqual(menu["menu_options"], ["connection", "existing"])
-            self.assertFalse(hasattr(flow, "async_step_replace"))
-            self.assertFalse(hasattr(flow, "async_step_replace_confirm"))
-            result = await flow.async_step_connection(settings)
-            self.assertEqual(result["menu_options"], ["reuse"])
+            await flow.async_step_connection(settings)
             await flow.async_step_reuse()
             self.assertEqual(
                 flow.async_create_entry.call_args.kwargs["data"],
                 {"mac": settings["mac"]},
             )
-            self.assertEqual(
-                {file.name: file.read_bytes() for file in bundle.iterdir()}, original
-            )
+            self.assertEqual((bundle / "bundle.json").read_bytes(), original)
             self.assertFalse((bundle.parent / "backups").exists())
             await hass.async_stop()
+
+    async def test_replacement_storage_failures_preserve_the_old_files(self):
+        from custom_components.winix_local import config_flow
+
+        def prepare(original, directory, *args):
+            directory.mkdir()
+            (directory / "key").write_text("new")
+            return {"mac": "AABBCCDDEEFF"}
+
+        for failure in ("prepare", "promote", "restore", "link"):
+            with (
+                self.subTest(failure=failure),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                bundle = Path(temporary) / "AABBCCDDEEFF"
+                bundle.mkdir()
+                (bundle / "key").write_text("old")
+                if failure == "link":
+                    (bundle / "link").symlink_to(bundle / "key")
+                original_rename = Path.rename
+
+                def rename(path, destination):
+                    if path.name == "installation" and Path(destination) == bundle:
+                        if ".winix-replacement-" in str(path) or failure == "restore":
+                            raise OSError("injected promotion or restore failure")
+                    return original_rename(path, destination)
+
+                with (
+                    patch.object(
+                        config_flow,
+                        "prepare_renewal",
+                        side_effect=(
+                            OSError("preparation failed")
+                            if failure == "prepare"
+                            else prepare
+                        ),
+                    ),
+                    patch.object(Path, "rename", rename),
+                ):
+                    with self.assertRaises((OSError, ValueError)):
+                        config_flow._create_or_replace_installation(
+                            bundle, {"mac": bundle.name}, "generate", {}, False, True
+                        )
+
+                if failure == "restore":
+                    self.assertFalse(bundle.exists())
+                    backups = list(
+                        (Path(temporary) / "backups").glob("*/installation/key")
+                    )
+                    self.assertEqual(len(backups), 1)
+                    self.assertEqual(backups[0].read_text(), "old")
+                else:
+                    self.assertEqual((bundle / "key").read_text(), "old")
+
+    async def test_repeated_replacements_keep_distinct_backups(self):
+        from custom_components.winix_local import config_flow
+
+        def prepare(original, directory, *args):
+            directory.mkdir()
+            (directory / "key").write_text("new")
+            return {"mac": "AABBCCDDEEFF"}
+
+        with tempfile.TemporaryDirectory() as temporary:
+            bundle = Path(temporary) / "AABBCCDDEEFF"
+            bundle.mkdir()
+            (bundle / "key").write_text("original")
+            with patch.object(config_flow, "prepare_renewal", side_effect=prepare):
+                _, first = config_flow._create_or_replace_installation(
+                    bundle, {"mac": bundle.name}, "generate", {}, False, True
+                )
+                _, second = config_flow._create_or_replace_installation(
+                    bundle, {"mac": bundle.name}, "generate", {}, False, True
+                )
+            self.assertNotEqual(first, second)
+            self.assertEqual((first / "key").read_text(), "original")
+            self.assertEqual((second / "key").read_text(), "new")
 
     async def test_download_links_bypass_home_assistant_page_navigation(self):
         from html.parser import HTMLParser
@@ -885,6 +1088,10 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                         writer.get_extra_info("ssl_object").cipher()[0],
                         "AES256-SHA256",
                     )
+                    chain = writer.get_extra_info(
+                        "ssl_object"
+                    )._sslobj.get_unverified_chain()
+                    self.assertEqual(len(chain), 2)
                     writer.write(
                         b"GET /auth/register/token/AABBCCDDEEFF HTTP/1.1\r\n"
                         b"Host: 127.0.0.1\r\nConnection: close\r\n\r\n"
@@ -895,6 +1102,24 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     writer.close()
                     await writer.wait_closed()
+
+                public = json.loads((root / "provision.json").read_text())
+                ca_pem = (root / "ca.pem").read_bytes()
+                for role in ("mqtt", "auth"):
+                    path = "/" + role + "-ca-" + public["ca_sha256"] + ".pem"
+                    reader, writer = await asyncio.open_connection("127.0.0.1", 18080)
+                    try:
+                        writer.write(
+                            ("GET " + path + " HTTP/1.1\r\nHost: test\r\n\r\n").encode()
+                        )
+                        await writer.drain()
+                        reply = await asyncio.wait_for(reader.read(), timeout=2)
+                        headers, body = reply.split(b"\r\n\r\n", 1)
+                        self.assertIn(b"Connection: close", headers)
+                        self.assertEqual(body, ca_pem)
+                    finally:
+                        writer.close()
+                        await writer.wait_closed()
 
                 self.assertTrue(await async_unload_entry(hass, entry))
                 for port in (18080, 18443):

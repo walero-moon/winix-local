@@ -7,17 +7,25 @@ Control your Winix air purifier (and maybe other devices) locally through Home A
 stock firmware.
 
 > [!WARNING]
-> **Hold off on new pairings.** Several of us with a 5510 or 5520 on Wi-Fi
-> firmware 7596 can no longer pair with the official app after local setup.
-> A Wi-Fi reset can leave the original CA in place. We haven't found a reliable
-> way to clear it. [Details in issue #2](https://github.com/walero-moon/winix-local/issues/2).
+> **Hold off on pairing a new purifier for now.** Several of us on Wi-Fi firmware
+> 7596 can no longer pair with the official app after trying local setup.
+> The purifier can keep the first CA through Wi-Fi resets. We haven't found a
+> reliable way to clear it. [Details in issue #2](https://github.com/walero-moon/winix-local/issues/2).
 >
-> **Already working?** Leave it alone. Back up the entire
-> `/config/winix_local/<MAC>/` folder privately. Don't generate another CA
-> or use **Replace an existing installation** on an older release.
+> **Already working?** Keep your installation. Back up the entire
+> `/config/winix_local/<MAC>/` directory privately. Don't generate another CA
+> or use **Replace an existing installation** in v0.1.9.
 
-**Experimental.** I've tested local control on a stock 5510_US. The 59-model
-catalog is just metadata. Updating to v0.1.10 doesn't require pairing again.
+**Experimental.** I've tested local control on my 5510_US. A 5520_US owner
+also got it working with changes. The 59-model catalog is just metadata.
+
+**Testing v0.2.0-beta.1?** Use the beta for both HA and the setup tool.
+The commands below download that exact version. For the stable version,
+see the [v0.1.10 instructions](https://github.com/walero-moon/winix-local/blob/v0.1.10/README.md).
+
+If your purifier already works, back up the whole installation folder before
+updating HA. Restart HA and check your existing entities. You can skip pairing,
+certificate renewal and broker setup.
 
 ## Setup
 
@@ -32,6 +40,10 @@ There are some pre-conditions you'll need:
   You only need this during setup, and I don't plan on making a phone app.
 - Obvious, but Wi-Fi for the device. Use a 2.4 GHz network for the 5510.
 
+Have DNS and NTP working **before the purifier joins Wi-Fi**. It tries to
+set its clock as soon as it connects. See [blocking internet access](#blocking-internet-access)
+if you have an isolated IoT network.
+
 HA and the broker need to be reachable from that Wi-Fi network.
 You don't need a Winix account or any hardware modifications.
 
@@ -45,14 +57,15 @@ If you don't have HACS yet, follow its
    **Custom repositories**.
 2. Add `https://github.com/walero-moon/winix-local` and select **Integration**
    as the type.
-3. Find **Winix Local** in HACS and download it.
+3. Find **Winix Local** in HACS, enable beta versions and select
+   **v0.2.0-beta.1**. If it’s missing, use the manual download below.
 4. Restart Home Assistant, then continue with the setup tool below.
 
 <details>
 <summary>Manual installation without HACS</summary>
 
 Download `winix_local.zip` from the
-[latest release](https://github.com/walero-moon/winix-local/releases/latest).
+[beta release](https://github.com/walero-moon/winix-local/releases/tag/v0.2.0-beta.1).
 Extract its contents into Home Assistant's `custom_components/winix_local/`
 directory. In HA Container, that's `/config/custom_components/winix_local/`
 inside the container. Copy the files into the host folder mapped to that location.
@@ -68,13 +81,12 @@ then restart Home Assistant. For future updates, download and extract the new ZI
 
 ### 2. Find the purifier's MAC and model
 
-Check the outside labels for a full Wi-Fi MAC address, such as
-`AA:BB:CC:DD:EE:FF`, and the exact model identifier, including its regional suffix.
-If you already have both, skip to step 3.
+You'll need the full Wi-Fi MAC, model (including the regional suffix) and
+product group. If you have all three, skip to step 3. The label may only say
+`5510`. The serial number, FCC ID and hotspot suffix aren't the MAC.
 
-A printed model like `5510` may be missing the suffix in `5510_US`. Use the tool
-below if either value is missing. The serial number, FCC ID, and short suffix in
-`WINIX SMART ...` aren't the full MAC address.
+The identify command reads the device without sending settings. Entering
+pairing mode can reset Wi-Fi, so don't do this on a working setup.
 
 Start on your usual Wi-Fi with internet access. Open Terminal on macOS/Linux or
 PowerShell on Windows and run:
@@ -82,31 +94,33 @@ PowerShell on Windows and run:
 **macOS / Linux**
 
 ```sh
-curl -fsSL https://github.com/walero-moon/winix-local/releases/latest/download/setup.sh | sh -s -- identify
+curl -fsSL https://github.com/walero-moon/winix-local/releases/download/v0.2.0-beta.1/setup.sh | sh -s -- identify
 ```
 
 **Windows (PowerShell)**
 
 ```powershell
-& ([scriptblock]::Create((Invoke-RestMethod 'https://github.com/walero-moon/winix-local/releases/latest/download/setup.ps1'))) identify
+& ([scriptblock]::Create((Invoke-RestMethod 'https://github.com/walero-moon/winix-local/releases/download/v0.2.0-beta.1/setup.ps1'))) identify
 ```
 
 When asked, hold the purifier's Wi-Fi button for about three seconds until
 it blinks, or use your model's method for entering pairing mode. Connect to its
 network (e.g. `WINIX SMART ...`), then press Enter.
 
-> [!WARNING]
-> On an already configured purifier, this can reset its Wi-Fi setup.
-
-You should get the full MAC and model afterwards, for example:
+Here's what my 5510 reports (with an example MAC).
 
 ```text
 MAC: AABBCCDDEEFF
 Model: 5510_US
+Product group: Air01
+Last status: 0
+MCU firmware: 1.0.3
+Wi-Fi firmware: 7596
 ```
 
-Write down both. You'll need them later. You can reconnect to your regular network
-now. If identification fails, see [finding the MAC manually](#finding-the-mac-manually).
+Write down the first three values and reconnect to your regular network.
+
+If identification fails, see [finding the MAC manually](#finding-the-mac-manually).
 
 > [!TIP]
 > Your OS may warn about an unrecognized publisher
@@ -122,6 +136,7 @@ Choose **Set up certificates and local endpoints** and enter:
 | Field | What to enter |
 | --- | --- |
 | MAC and model | The values from step 2, including the model suffix, such as `_US` |
+| Product group | Copy it exactly from step 2. A 5520_AU owner reported `Air06` instead of `Air01` |
 | Registration host | HA's LAN address or hostname, reachable from the purifier. If a value is suggested, check it before continuing |
 | HTTP / HTTPS ports | Leave these at `18080` and `18443` unless you need different ports |
 | MQTT host | The LAN address or hostname of your broker |
@@ -143,9 +158,11 @@ manage your own CA or certificates:
 - **Import already-issued certificates** uses certificate/key pairs you've
   prepared yourself. See [certificate imports](#certificate-imports) below.
 
-Starting with v0.1.10, HA saves the signing key whenever it generates a new
-CA. If you import your own key, **Retain the CA signing key on HA** is optional
-and off by default. Keep your original backup.
+HA always saves the signing key when it generates a CA. You'll need that
+key to renew certificates. Keeping it doesn't guarantee you can pair with
+the official app again.
+
+For imported keys, saving a copy on HA is optional and off by default.
 
 > [!WARNING]
 > A retained key lives in HA's configuration folder and may be included in backups.
@@ -153,7 +170,8 @@ and off by default. Keep your original backup.
 
 Review the settings and submit. If you already have saved files in
 `/config/winix_local/<MAC>/`, choose **Use an existing installation bundle** to
-keep them. See [backing up an installation](#backing-up-an-installation).
+keep them. To change server addresses or renew certificates, see
+[renewing certificates](#renewing-certificates).
 
 ### 4. Configure your MQTT broker
 
@@ -194,13 +212,13 @@ Save `provision.json` on your computer, for example in Downloads. Start on your
 **macOS / Linux**
 
 ```sh
-curl -fsSL https://github.com/walero-moon/winix-local/releases/latest/download/setup.sh | sh -s -- setup --config "$HOME/Downloads/provision.json"
+curl -fsSL https://github.com/walero-moon/winix-local/releases/download/v0.2.0-beta.1/setup.sh | sh -s -- setup --config "$HOME/Downloads/provision.json"
 ```
 
 **Windows (PowerShell)**
 
 ```powershell
-& ([scriptblock]::Create((Invoke-RestMethod 'https://github.com/walero-moon/winix-local/releases/latest/download/setup.ps1'))) setup --config "$HOME\Downloads\provision.json"
+& ([scriptblock]::Create((Invoke-RestMethod 'https://github.com/walero-moon/winix-local/releases/download/v0.2.0-beta.1/setup.ps1'))) setup --config "$HOME\Downloads\provision.json"
 ```
 
 Change the path if you saved the file somewhere else. The command downloads and
@@ -217,13 +235,14 @@ If the Wi-Fi scan fails, you can enter the network manually.
 After sending the settings, reconnect to your regular network.
 Keep `--config` in the command so the tool uses the installation settings from HA.
 
-### 6. Check that it works (it should!)
+### 6. Check that it works
 
 Look for fresh readings in HA, then change the fan speed and check that the
 purifier responds. A "settings sent" message alone doesn't confirm a connection.
 
 Restart the purifier without pressing its Wi-Fi button and check that it
 reconnects. A long press on Wi-Fi puts it back into pairing mode.
+Look for the Sleep preset on the 5510_US and 5520_US.
 Keep HA and the broker running. You can disconnect the setup computer.
 
 ## How it works
@@ -237,8 +256,8 @@ run the setup once with a Wi-Fi capable computer:
 
 1. Your computer connects to the purifier's setup hotspot and sends your Wi-Fi
    credentials, local server addresses, and CA download URLs.
-2. The purifier joins your Wi-Fi. It may skip the CA download if it already
-   has a saved certificate, even if the address has changed.
+2. The purifier joins your Wi-Fi. Firmware 7596 can skip the CA download if it
+   already has a certificate file, even when the download address changes.
 3. It contacts the registration service provided by the HA integration, which
    supplies its MQTT credentials and client certificate.
 4. The purifier connects to your MQTT broker. The HA integration receives readings
@@ -251,6 +270,7 @@ run the setup once with a Wi-Fi capable computer:
 | Winix Local doesn't appear in HA | ZIP extracted into the right folder, HA restarted, and HA version is supported |
 | HA entry keeps retrying | HA's MQTT connection, registration port mappings, port conflicts, and HA logs |
 | Setup tool can't reach the servers | Computer is on its usual network, listeners are running, and routing/firewall rules allow access |
+| `unknown_ca` after changing certificates | Stop pairing and look for the original installation backup. A Wi-Fi reset may leave the CA in place. |
 | TLS or CA fingerprint error | Check `provision.json`, the certificate hostname, and the device clock. Keep certificate verification enabled |
 | Can't identify the purifier | Check the hotspot and pairing mode. See [finding the MAC manually](#finding-the-mac-manually) |
 | Purifier joins Wi-Fi but stays unavailable | Its routes to HA and MQTT, DNS/NTP, broker client-certificate settings, CN mapping, and topic permissions |
@@ -262,19 +282,39 @@ If the entry is retrying, you can still open Configure to download its files.
 Fix the broker connection or registration listener, then reload the entry before
 running the setup tool.
 
-### Backing up an installation
+### Renewing certificates
 
-Keep a secure copy of the entire `/config/winix_local/<MAC>/` folder. Neither
-`provision.json` nor the broker ZIP contains the signing key.
+If you only removed the entry, choose **Use an existing installation bundle**.
+If you're still on v0.1.9, **don't use Replace**. It can generate a different CA.
 
-Removing an HA entry leaves the files in place. Add Winix Local again and
-choose **Use an existing installation bundle**. If you're moving to a new HA
-server, restore the folder to the same path first. Keep any backups from older
-versions under `/config/winix_local/backups/` private too.
+To renew on a build with **Renew certificates with the original CA**:
 
-If you see `unknown_ca` after changing certificates, stop and look for the
-original bundle. A new CA with the same name won't help. This update can't
-recover a discarded signing key or change which CA a purifier trusts.
+1. Make a private backup of the entire installation folder, then remove the
+   HA entry. The files stay on disk.
+2. Add Winix Local again and select **Renew certificates with the original CA**.
+   Keep the MAC, model and product group. Change the server addresses if needed.
+3. Use the saved signing key, supply the original CA and key, or import
+   certificates signed by that CA. HA checks the CA fingerprint and keeps the
+   MQTT identity. If you have only `ca.pem`, you can't issue new certificates.
+4. Open **Configure** and download the broker package and `provision.json`.
+   Update the broker certificate and key, then check its topic permissions.
+   If server addresses or ports changed, update the relevant HA connections
+   and rerun setup with the matching file.
+
+Renewal doesn't push credentials to the purifier. It won't fix a device that
+already trusts a different CA.
+
+HA prepares the replacement before moving the old directory into
+`/config/winix_local/backups/<MAC>-<timestamp>-<unique ID>/installation/`.
+**Configure** shows the backup path. Backups aren't deleted automatically and
+contain private keys and credentials. Keep them private, including in HA backups.
+Keep the backup until you have verified registration and live readings.
+
+If writing the replacement fails, HA attempts to restore the original directory.
+For a manual rollback, remove the HA entry first, then restore the complete old
+bundle to `/config/winix_local/<MAC>/` and use the existing-bundle option. If you
+already changed the broker or purifier, restore their matching settings too.
+Restoring the HA files alone doesn't undo those changes.
 
 ### Setup tool compatibility
 
@@ -320,10 +360,10 @@ With multiple access points, choose the one you want the purifier to connect to.
 
 You can block the purifier's internet access. It talks to HA and your broker
 locally, but still needs DNS and NTP to set its clock for TLS. If you block all
-internet access, provide those services locally or redirect them on your network,
-while allowing
-the routes to HA and the broker. The setup tool doesn't configure firewall,
-DHCP, DNS, or NTP settings.
+internet access, provide those services locally and keep the routes to HA and
+the broker open. Firmware 7596 has three time server entries, `pool.ntp.org`,
+`time.nist.gov` and `time.windows.com`. Allow DNS and time sync (UDP 123)
+from the purifier. The setup tool doesn't change your firewall or DHCP settings.
 
 ### More than one purifier
 
@@ -339,7 +379,8 @@ broker-server, and purifier-client certificates. Keys must be at least 2048 bits
 and certificates must be currently valid.
 
 Server certificates need server-auth usage and a SAN matching the exact configured
-hostname or IP. The purifier certificate needs client-auth usage and its common
+hostname. For a numeric address, include it twice, as an IP SAN and a DNS SAN.
+The purifier certificate needs client-auth usage and its common
 name must be the uppercase MAC without separators. Paste PEM certificate/key pairs.
 The form checks that they match.
 
@@ -348,7 +389,9 @@ separate CAs for registration and MQTT aren't supported by this form yet. Use HT
 when pasting private keys into HA. Prefer a dedicated Winix CA over importing a
 CA key used throughout your home. The broker never needs the CA signing key.
 
-Renewal is manual. Keep the original CA and signing key together in a secure backup.
+If you discarded the key in an older version, check your backups before renewing.
+Keep your original backup when importing your own key. Neither option currently
+enables automatic renewal.
 
 ## Development
 
@@ -383,7 +426,7 @@ The suite has passed on macOS and isolated Linux/HA, including the setup forms,
 certificate checks and authenticated downloads. The new UI still needs a full
 setup and restart/reconnection test with a real purifier. The platform test matrix
 runs on GitHub Actions. Setting up a real purifier from Windows still needs a
-manual check. The 5520 and other catalog models haven't been physically verified.
+manual check. The 5520_US results are community reports.
 
 ### Build packages
 

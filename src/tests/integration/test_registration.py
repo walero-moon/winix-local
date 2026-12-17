@@ -77,6 +77,69 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await server.stop()
 
+    async def test_distinct_ca_routes_complete_on_eof_and_stale_versions_fail(self):
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes
+
+        with tempfile.TemporaryDirectory() as root:
+            ports = []
+            while len(ports) < 2:
+                with socket.socket() as listener:
+                    listener.bind(("127.0.0.1", 0))
+                    port = listener.getsockname()[1]
+                    if port not in ports:
+                        ports.append(port)
+
+            config = pki.create_bundle(
+                root,
+                "AABBCCDDEEFF",
+                "127.0.0.1",
+                "127.0.0.1",
+                model="5520_US",
+                http_port=ports[0],
+                https_port=ports[1],
+            )
+            ca_pem = (Path(root) / "ca.pem").read_bytes()
+            fingerprint = (
+                x509.load_pem_x509_certificate(ca_pem)
+                .fingerprint(hashes.SHA256())
+                .hex()
+            )
+            server = backend.RegistrationServer(root, config)
+            server.prepare()
+            await server.start("127.0.0.1")
+            try:
+                for role in ("mqtt", "auth"):
+                    for suffix in ("", "-" + fingerprint):
+                        path = "/" + role + "-ca" + suffix + ".pem"
+                        reader, writer = await asyncio.open_connection(
+                            "127.0.0.1", ports[0]
+                        )
+                        try:
+                            writer.write(
+                                (
+                                    "GET " + path + " HTTP/1.1\r\nHost: test\r\n\r\n"
+                                ).encode()
+                            )
+                            await writer.drain()
+                            response = await asyncio.wait_for(reader.read(), timeout=2)
+                            headers, body = response.split(b"\r\n\r\n", 1)
+                            self.assertTrue(headers.startswith(b"HTTP/1.1 200"))
+                            self.assertIn(b"Connection: close", headers)
+                            self.assertEqual(body, ca_pem)
+                        finally:
+                            writer.close()
+                            await writer.wait_closed()
+
+                async with ClientSession() as session:
+                    stale = "/auth-ca-" + "0" * 64 + ".pem"
+                    async with session.get(
+                        f"http://127.0.0.1:{ports[0]}" + stale
+                    ) as response:
+                        self.assertEqual(response.status, 404)
+            finally:
+                await server.stop()
+
     async def test_tls_bootstrap_exact_routes_and_restart(self):
         with tempfile.TemporaryDirectory() as root:
             ports = []
@@ -111,6 +174,7 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
                         url = f"http://127.0.0.1:{ports[0]}"
                         async with session.get(url + "/ca.pem") as r:
                             self.assertIn("BEGIN CERTIFICATE", await r.text())
+                            self.assertEqual(r.headers.get("Connection"), "close")
                         async with session.get(
                             url + "/auth/register/token/AABBCCDDEEFF"
                         ) as r:
@@ -120,13 +184,37 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
                             url + "/auth/register/token/AABBCCDDEEFF", ssl=context
                         ) as r:
                             self.assertEqual(
+                                r.headers["Content-Type"], "application/json"
+                            )
+                            self.assertEqual(
+                                await r.read(),
+                                json.dumps(
+                                    await r.json(), separators=(",", ":")
+                                ).encode(),
+                            )
+                            self.assertEqual(
                                 (await r.json())["body"]["token"], config["token"]
                             )
                         async with session.get(
                             url + "/auth/register/auth/AABBCCDDEEFF/" + config["token"],
                             ssl=context,
                         ) as r:
-                            self.assertIn("deviceCert", (await r.json())["body"])
+                            self.assertEqual(
+                                r.headers["Content-Type"], "application/json"
+                            )
+                            self.assertEqual(
+                                await r.read(),
+                                json.dumps(
+                                    await r.json(), separators=(",", ":")
+                                ).encode(),
+                            )
+                            registration = (await r.json())["body"]
+                            self.assertIn("deviceCert", registration)
+                            self.assertTrue(
+                                registration["privateKey"].startswith(
+                                    "-----BEGIN RSA PRIVATE KEY-----"
+                                )
+                            )
                         async with session.get(
                             url + "/auth/register/auth/AABBCCDDEEFF/wrong", ssl=context
                         ) as r:

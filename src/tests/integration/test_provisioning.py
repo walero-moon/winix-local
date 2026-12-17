@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from tests.identity import identity_bytes
 
 from winix_local import pki
 from winix_local.prepare_broker import export_broker_files
@@ -35,7 +36,8 @@ def read_exactly(connection, count):
 class PurifierFixture:
     """Record setup commands after reporting a configurable device model."""
 
-    def __init__(self, model):
+    def __init__(self, model, group="Air01"):
+        self.group = group
         self.model = model
         self.commands = []
         self.errors = []
@@ -73,9 +75,7 @@ class PurifierFixture:
 
                 nonce = read_exactly(connection, 4)
                 key = secret_key(nonce, FIXTURE_MAC)
-                self.reply(
-                    connection, key, 1, self.model.encode("ascii") + b"\x001.0.3"
-                )
+                self.reply(connection, key, 1, identity_bytes(self.model, self.group))
 
                 while True:
                     prefix = read_exactly(connection, 4)
@@ -185,9 +185,23 @@ class ProvisionTests(unittest.TestCase):
                 self.assertNotIn(FIXTURE_PASSWORD, result.stdout + result.stderr)
                 self.assertEqual([command for command, _ in fixture.commands], [2, 4])
                 self.assertIn(b"https://10.0.0.20:18443/auth", fixture.commands[0][1])
-                self.assertIn(b"http://10.0.0.20:18080/ca.pem", fixture.commands[0][1])
+                self.assertIn(
+                    b"http://10.0.0.20:18080/mqtt-ca.pem", fixture.commands[0][1]
+                )
                 self.assertIn(FIXTURE_PASSWORD.encode(), fixture.commands[1][1])
                 self.assertIn(b"FixtureNetwork", fixture.commands[1][1])
+
+    def test_product_group_mismatch_stops_before_provisioning(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "public.json"
+            write_public_config(path, "5520_AU")
+
+            with PurifierFixture("5520_AU", "Air06") as fixture:
+                result = run_cli(provision_arguments(path, fixture), FIXTURE_PASSWORD)
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Air06", result.stderr)
+            self.assertEqual(fixture.commands, [])
 
     def test_exact_model_mismatch_stops_before_any_configuration(self):
         for reported_model in ("5520_US", "5510_US_FAKE"):
@@ -259,6 +273,30 @@ class ProvisionTests(unittest.TestCase):
                 self.assertEqual(
                     json.loads((output / filename).read_text())["model"], "5520_US"
                 )
+
+    def test_air06_identity_flows_into_both_bundles_and_broker_acls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "installation"
+            with PurifierFixture("5520_AU", "Air06") as fixture:
+                result = run_cli(
+                    initialization_arguments(output)
+                    + ["--setup-host", "127.0.0.1", "--setup-port", str(fixture.port)]
+                )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(fixture.commands, [])
+            for filename in ("bundle.json", "provision.json"):
+                data = json.loads((output / filename).read_text())
+                self.assertEqual(data["product_group"], "Air06")
+                self.assertEqual(data["model"], "5520_AU")
+
+            broker = Path(directory) / "broker"
+            export_broker_files(output, broker)
+            for name in ("backend.acl", "device.acl"):
+                acl = (broker / name).read_text()
+                self.assertEqual(acl.count("/Air06/5520_AU/"), 3)
+                self.assertNotIn("Air01", acl)
+                self.assertNotIn("Winix/Control/#", acl)
 
     def test_broker_export_scopes_acl_to_configured_model_and_device(self):
         with tempfile.TemporaryDirectory() as directory:

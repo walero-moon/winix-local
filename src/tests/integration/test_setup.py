@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from tests.identity import identity_bytes
+from winix_local.wire import DeviceIdentity
 from winix_local import cli, setup
 from winix_local.discovery import DiscoveryError
 from winix_local.networks import WifiNetwork
@@ -27,6 +29,7 @@ else:
 
 MAC = "AABBCCDDEEFF"
 MODEL = "5520_US"
+DEVICE = DeviceIdentity.parse(identity_bytes())
 PASSWORD = "fixture-wireless-$secret&"
 NETWORK = WifiNetwork("Fixture-IoT", "10:20:30:40:50:60", -45, 6, 3)
 
@@ -81,7 +84,7 @@ class GuidedSetupTests(unittest.TestCase):
                 patch("winix_local.setup.getpass.getpass", return_value=PASSWORD),
                 patch("winix_local.setup.verify_endpoints") as endpoints,
                 patch(
-                    "winix_local.setup.identify_device", return_value=(MAC, MODEL)
+                    "winix_local.setup.identify_device", return_value=(MAC, DEVICE)
                 ) as identify,
                 patch("winix_local.setup.scan_networks", return_value=(NETWORK,)),
                 patch("winix_local.setup.apply_configuration") as apply,
@@ -119,7 +122,7 @@ class GuidedSetupTests(unittest.TestCase):
                 patch("builtins.input", side_effect=[str(config_path), "", "1", "y"]),
                 patch("winix_local.setup.prepare_setup") as prepare,
                 patch("winix_local.setup.verify_endpoints") as endpoints,
-                patch("winix_local.setup.identify_device", return_value=(MAC, MODEL)),
+                patch("winix_local.setup.identify_device", return_value=(MAC, DEVICE)),
                 patch("winix_local.setup.scan_networks", return_value=(NETWORK,)),
                 patch("winix_local.setup.getpass.getpass", return_value=PASSWORD),
                 patch("winix_local.setup.apply_configuration") as apply,
@@ -150,7 +153,7 @@ class GuidedSetupTests(unittest.TestCase):
                     patch("builtins.input", side_effect=["", ssid, NETWORK.bssid, "y"]),
                     patch("winix_local.setup.verify_endpoints"),
                     patch(
-                        "winix_local.setup.identify_device", return_value=(MAC, MODEL)
+                        "winix_local.setup.identify_device", return_value=(MAC, DEVICE)
                     ),
                     patch("winix_local.setup.scan_networks", return_value=()),
                     patch("winix_local.setup.getpass.getpass", return_value=PASSWORD),
@@ -160,7 +163,7 @@ class GuidedSetupTests(unittest.TestCase):
 
             self.assertEqual([command for command, _ in fixture.commands], [2, 4])
             server_settings = fixture.commands[0][1]
-            self.assertIn(b"http://192.168.1.20:18080/ca.pem", server_settings)
+            self.assertIn(b"http://192.168.1.20:18080/mqtt-ca-", server_settings)
             self.assertIn(b"https://192.168.1.20:18443/auth", server_settings)
             self.assertIn(b"192.168.1.21", server_settings)
             self.assertEqual(
@@ -178,7 +181,7 @@ class GuidedSetupTests(unittest.TestCase):
             with (
                 patch("builtins.input", side_effect=answers * 2),
                 patch(
-                    "winix_local.setup.identify_device", return_value=(MAC, MODEL)
+                    "winix_local.setup.identify_device", return_value=(MAC, DEVICE)
                 ) as identify,
                 patch("winix_local.setup.verify_endpoints") as endpoints,
                 patch("winix_local.setup.scan_networks") as scan,
@@ -221,7 +224,7 @@ class GuidedSetupTests(unittest.TestCase):
                     "winix_local.setup.identify_device",
                     side_effect=[
                         DiscoveryError("fixture neighbor unavailable"),
-                        (MAC, MODEL),
+                        (MAC, DEVICE),
                     ],
                 ) as identify,
                 patch("winix_local.setup.apply_configuration") as apply,
@@ -248,7 +251,7 @@ class GuidedSetupTests(unittest.TestCase):
                     "builtins.input", side_effect=["", "Hidden-IoT", NETWORK.bssid, "n"]
                 ),
                 patch("winix_local.setup.verify_endpoints"),
-                patch("winix_local.setup.identify_device", return_value=(MAC, MODEL)),
+                patch("winix_local.setup.identify_device", return_value=(MAC, DEVICE)),
                 patch("winix_local.setup.scan_networks", return_value=()),
                 patch("winix_local.setup.getpass.getpass", return_value=PASSWORD),
                 patch("winix_local.setup.apply_configuration") as apply,
@@ -324,7 +327,7 @@ class GuidedSetupTests(unittest.TestCase):
                     patch("builtins.input", side_effect=["", "1", "y"]),
                     patch("winix_local.setup.verify_endpoints"),
                     patch(
-                        "winix_local.setup.identify_device", return_value=(MAC, MODEL)
+                        "winix_local.setup.identify_device", return_value=(MAC, DEVICE)
                     ),
                     patch("winix_local.setup.scan_networks", return_value=(NETWORK,)),
                     patch("winix_local.setup.getpass.getpass", return_value=PASSWORD),

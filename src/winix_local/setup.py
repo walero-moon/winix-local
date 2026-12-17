@@ -8,7 +8,13 @@ from typing import Optional, Tuple
 from .discovery import DiscoveryError, identify_device
 from .installation import ProvisioningConfig
 from .networks import scan_networks
-from .provision import apply_configuration, load_provisioning_config, validate_hostname
+from .provision import (
+    PROVISION_WARNING,
+    check_product_group,
+    apply_configuration,
+    load_provisioning_config,
+    validate_hostname,
+)
 from .setup_checks import EndpointCheckError, verify_endpoints
 from .setup_files import prepare_setup
 from .setup_protocol import wifi_body
@@ -180,12 +186,14 @@ def _new_installation(args) -> ProvisioningConfig:
         or Path(_ask("Private setup directory", str(default_directory))).expanduser()
     )
     _join_hotspot()
-    mac, model = _identify(args)
+    mac, device = _identify(args)
+    model = device.model
 
     prepared = prepare_setup(
         directory,
         mac=mac,
         model=model,
+        product_group=device.product_group,
         server_host=server_host,
         mqtt_host=mqtt_host,
         mqtt_port=mqtt_port,
@@ -214,6 +222,7 @@ def _new_installation(args) -> ProvisioningConfig:
 
 def run_setup(args: argparse.Namespace) -> None:
     """Collect settings and use the verified provisioning path for device writes."""
+    print(PROVISION_WARNING)
     config_path = args.config
     if config_path is None and args.directory is None and not args.prepare_only:
         entered = _ask(
@@ -235,15 +244,17 @@ def run_setup(args: argparse.Namespace) -> None:
     print("Use your normal LAN connection while checking the local services.")
     _check_endpoints(config)
     _join_hotspot()
-    mac, model = _identify(
+    mac, device = _identify(
         args, expected_model=config["model"], known_mac=config["mac"]
     )
     if mac != mac_id(config["mac"]):
         raise ValueError("Purifier MAC does not match this installation")
 
+    check_product_group(device, config)
+    model = device.model
     ssid, bssid = _choose_network(args, mac, model)
     credentials = _credentials(ssid, bssid)
-    print(f"Device: {model} / {mac}")
+    print(f"Device: {model} / {device.product_group} / {mac}")
     print(f"Target Wi-Fi: {ssid!r} / {bssid}")
     print(f"Registration: https://{config['server_host']}:{config['https_port']}/auth")
     print(f"MQTT: {config['mqtt_host']}:{config['mqtt_port']}")
